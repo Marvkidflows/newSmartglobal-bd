@@ -99,7 +99,7 @@ class FormFileStore
         $encrypt = (bool) config('forms.files.encrypt');
         $plain   = (string) @file_get_contents($file->getRealPath());
         $sha     = hash('sha256', $plain);
-        $path    = $s->id . '/' . Str::uuid() . '.' . ($encrypt ? 'bin' : $ext);
+        $path    = $s->id . '/' . Str::uuid() . '.' . ($encrypt ? 'txt' : $ext);
         $bytes   = $encrypt ? Crypt::encryptString($plain) : $plain;
         if (strlen($bytes) > (int) config('forms.files.max_object_bytes')) {
             throw ValidationException::withMessages([$errorKey => 'The file is too large to be stored securely. Please upload a smaller file.']);

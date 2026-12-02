@@ -139,7 +139,7 @@ class FormApplicationSubmissionTest extends FormsTestCase
 
         $file = RegistrationFormFile::firstOrFail();
         Storage::disk('forms_private')->assertExists($file->path);
-        $this->assertMatchesRegularExpression('#^\d+/[0-9a-f\-]{36}\.bin$#', $file->path);   // encrypted at rest: the object name never reveals the type
+        $this->assertMatchesRegularExpression('#^\d+/[0-9a-f\-]{36}\.txt$#', $file->path);   // encrypted at rest: the object name never reveals the type
         $this->assertTrue($file->encrypted);
         $this->assertSame('application/pdf', $file->mime);
         $this->assertSame('cv', $file->field_key);

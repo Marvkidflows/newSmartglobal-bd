@@ -49,7 +49,7 @@ class RegistrationDocumentDisk
         return trim((string) config('forms.files.private_folder', 'ssi/registration-documents'), '/');
     }
 
-    /** Cloudinary public id of a stored document. Paths are "{submission}/{uuid}.bin" (validated by every caller that streams). */
+    /** Cloudinary public id of a stored document. Paths are "{submission}/{uuid}.txt" (the ciphertext is base64 text; .bin is blocked by Cloudinary) (validated by every caller that streams). */
     public static function publicId(string $path): string
     {
         return self::folder() . '/' . ltrim($path, '/');

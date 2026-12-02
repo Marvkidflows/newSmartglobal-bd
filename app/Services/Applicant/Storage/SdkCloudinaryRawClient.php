@@ -44,8 +44,32 @@ class SdkCloudinaryRawClient implements CloudinaryRawClient
     public function upload(string $realPath, string $publicId): void
     {
         $this->guard();
-        try { $this->cld()->uploadApi()->upload($realPath, self::OPTS + ['public_id' => $publicId, 'overwrite' => false, 'unique_filename' => false, 'use_filename' => false]); }
-        catch (\Throwable $e) { throw new RuntimeException('Cloudinary upload failed (' . class_basename($e) . ').'); }
+        // Cloudinary appends the SOURCE file's extension to a raw public id (a Windows temp file "ssi1A2B.tmp" turned "x.bin" into "x.bin.tmp",
+        // so the document could never be found again). Upload from an extension-less copy, then insist the stored id is exactly the one asked for.
+        $src = $realPath; $copy = null;
+        if (str_contains(basename($realPath), '.')) {
+            $copy = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'ssi-cld-' . bin2hex(random_bytes(12));
+            if (!@copy($realPath, $copy)) throw new RuntimeException('Cloudinary upload failed (could not stage the file).');
+            $src = $copy;
+        }
+        try { $res = $this->cld()->uploadApi()->upload($src, self::OPTS + ['public_id' => $publicId, 'overwrite' => false, 'unique_filename' => false, 'use_filename' => false]); }
+        catch (\Throwable $e) { throw new RuntimeException('Cloudinary upload failed (' . class_basename($e) . ': ' . self::safeMessage($e) . ').'); }
+        finally { if ($copy !== null) @unlink($copy); }
+
+        $stored = (string) ($res['public_id'] ?? '');
+        if ($stored !== $publicId) {
+            // Fail closed: never keep an object the app cannot find again. Remove what was stored (best effort) and report the upload as failed.
+            if ($stored !== '') { try { $this->cld()->uploadApi()->destroy($stored, self::OPTS + ['invalidate' => true]); } catch (\Throwable) {} }
+            throw new RuntimeException('Cloudinary stored the file under an unexpected name; upload refused and the object removed.');
+        }
+    }
+
+    /** Cloudinary's own refusal text (e.g. "resources with extension bin are not allowed"), stripped of anything credential-like. */
+    private static function safeMessage(\Throwable $e): string
+    {
+        $m = preg_replace('#cloudinary://\S+#i', '[redacted]', $e->getMessage());
+        $m = preg_replace('#(api_key|api_secret|signature)\W+\S+#i', '$1=[redacted]', (string) $m);
+        return trim(substr(preg_replace('/[^\x20-\x7E]/', '', (string) $m), 0, 200));
     }
 
     /** Bounds for any signed-link lifetime: long enough for one server-side fetch, never long-lived. */
@@ -93,7 +117,11 @@ class SdkCloudinaryRawClient implements CloudinaryRawClient
     {
         $url = $this->signedDownloadUrl($publicId, $ttlSeconds);
         $res = Http::timeout(30)->get($url);                                   // $url (contains a signature) is never logged or returned
-        if (!$res->successful()) throw new RuntimeException('Cloudinary download failed (HTTP ' . $res->status() . ').');
+        if (!$res->successful()) {
+            // Cloudinary explains refusals in the X-Cld-Error header (e.g. "Resource not found - <public id>"); it carries no URL, signature or secret.
+            $why = trim(substr(preg_replace('/[^\x20-\x7E]/', '', (string) $res->header('X-Cld-Error')), 0, 200));
+            throw new RuntimeException('Cloudinary download failed (HTTP ' . $res->status() . ($why !== '' ? ': ' . $why : '') . ').');
+        }
         return $res->body();
     }
 

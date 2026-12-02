@@ -49,7 +49,7 @@ class ApplicantDocumentSelfTest
             $kb = (int) (config('applicant_documents.selftest_max_kb') ?: config('applicant_documents.max_kb', 5120));
             $bytes = random_bytes($kb * 1024); $hash = hash('sha256', $bytes);
             $payloadFile = tempnam(sys_get_temp_dir(), 'ssi-st'); file_put_contents($payloadFile, $bytes);
-            $id = trim((string) config('applicant_documents.cloudinary_folder'), '/') . '/selftest/' . Str::uuid() . '.bin';
+            $id = trim((string) config('applicant_documents.cloudinary_folder'), '/') . '/selftest/' . Str::uuid() . '.txt';
             $cleanupId = $id;
             try { $this->client->upload($payloadFile, $id); $up = true; $upDetail = "$kb KB accepted"; } catch (\Throwable $e) { $up = false; $upDetail = 'upload failed: ' . class_basename($e); }
             if (!$this->record('upload', $up, $upDetail)) { $this->skipRest(array_slice($all, 1), 'upload failed'); return $this; }

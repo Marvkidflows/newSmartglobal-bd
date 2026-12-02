@@ -266,7 +266,7 @@ class RegistrationSecurityCorrectionsTest extends FormsTestCase
     {
         $h = hash('sha256', 'ssi-registration-document-migration|' . $f->id . '|' . $f->sha256 . '|' . RegistrationDocumentDisk::PRIVATE);
         $uuid = substr($h, 0, 8) . '-' . substr($h, 8, 4) . '-' . substr($h, 12, 4) . '-' . substr($h, 16, 4) . '-' . substr($h, 20, 12);
-        return RegistrationDocumentDisk::publicId($f->submission_id . '/' . $uuid . '.bin');
+        return RegistrationDocumentDisk::publicId($f->submission_id . '/' . $uuid . '.txt');
     }
 
     public function test_a_corrupt_unreferenced_occupant_is_removed_and_replaced_by_a_verified_copy(): void

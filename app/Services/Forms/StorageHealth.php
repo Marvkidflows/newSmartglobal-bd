@@ -180,9 +180,11 @@ final class StorageHealth
     public static function roundTrip(FormFileStore $store, string $disk, bool $encrypt, bool $isDocument = false): array
     {
         $marker = 'SSI-VERIFY-' . bin2hex(random_bytes(8));
-        $plain  = $marker . random_bytes(2048);
+        // Documents: random bytes in a real document-shaped path. Flyers/banners: a genuine (1x1) PNG, because that disk stores images and
+        // Cloudinary refuses non-image files there ("resources with extension bin are not allowed"); the marker rides in a PNG text chunk.
+        $plain  = $isDocument ? $marker . random_bytes(2048) : self::tinyPng($marker . '-' . bin2hex(random_bytes(16)));
         $sha    = hash('sha256', $plain);
-        $path   = '0/' . Str::uuid() . '.bin';   // same shape as a real document path, in a folder no real submission uses
+        $path   = '0/' . Str::uuid() . ($isDocument ? '.txt' : '.png');   // a folder no real submission uses
         $attempted = false;                       // set BEFORE the write: a failed/partial upload may still have left an object behind
 
         try {
@@ -209,6 +211,11 @@ final class StorageHealth
         $written = $isDocument ? $docs->put($disk, $path, $bytes) : \App\Support\DiskWriter::put($disk, $path, $bytes);
         if (! $written) { return [false, 'upload failed (write returned false)']; }
 
+        if ($isDocument) {
+            // Surface WHY a read fails (HTTP status / Cloudinary's own error text — never a URL, signature or secret).
+            try { $docs->get($disk, $path); }
+            catch (\Throwable $e) { return [false, 'uploaded but could not be read back: ' . self::redact($e->getMessage())]; }
+        }
         $got = $store->readBack($disk, $path, $encrypt);
         if ($got === null) { return [false, 'uploaded but could not be read back']; }
         if ($got !== $sha) { return [false, 'SHA-256 of the object read back differs from what was written']; }
@@ -223,6 +230,17 @@ final class StorageHealth
         if ($exposure !== null) { return [false, $exposure]; }
 
         return [true, 'upload, read-back, SHA-256' . ($isDocument ? ', authorised retrieval' : '') . ', exposure check'];
+    }
+
+    /** A valid 1x1 RGBA PNG carrying $text in a tEXt chunk (no GD needed). */
+    private static function tinyPng(string $text): string
+    {
+        $chunk = fn (string $type, string $data) => pack('N', strlen($data)) . $type . $data . pack('N', crc32($type . $data));
+        return "\x89PNG\r\n\x1a\n"
+            . $chunk('IHDR', pack('NNCCCCC', 1, 1, 8, 6, 0, 0, 0))
+            . $chunk('tEXt', 'Comment' . "\0" . $text)
+            . $chunk('IDAT', (string) gzcompress("\0\xff\xff\xff\xff"))
+            . $chunk('IEND', '');
     }
 
     /** Delete the throw-away object and confirm it is gone. @return string|null null = removed and confirmed; otherwise why not (no secrets). */

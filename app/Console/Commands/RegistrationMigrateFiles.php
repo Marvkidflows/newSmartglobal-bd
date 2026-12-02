@@ -246,7 +246,7 @@ class RegistrationMigrateFiles extends Command
     {
         $h = hash('sha256', 'ssi-registration-document-migration|' . $f->id . '|' . $f->sha256 . '|' . $to);
         $uuid = substr($h, 0, 8) . '-' . substr($h, 8, 4) . '-' . substr($h, 12, 4) . '-' . substr($h, 16, 4) . '-' . substr($h, 20, 12);
-        $ext = $encrypt ? 'bin' : (strtolower(pathinfo((string) $f->original_name, PATHINFO_EXTENSION)) ?: 'bin');
+        $ext = $encrypt ? 'txt' : (strtolower(pathinfo((string) $f->original_name, PATHINFO_EXTENSION)) ?: 'dat');   // never .bin: Cloudinary accounts may block it
         $path = $f->submission_id . '/' . $uuid . '.' . $ext;
         if (! preg_match('#^\d+/[0-9a-f\-]{36}\.[a-z0-9]{2,5}$#', $path)) {
             throw new RuntimeException('cannot build a safe target path');
