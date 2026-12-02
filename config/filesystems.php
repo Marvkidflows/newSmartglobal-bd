@@ -49,6 +49,25 @@ return [
             'report' => false,
         ],
 
+        // Private store for SSI Applicant Portal documents (config/applicant_documents.php). No URL, not linked into public/: authenticated routes only.
+        'applicant_documents' => [
+            'driver' => 'local',
+            'root' => storage_path('app/private/applicant-documents'),
+            'visibility' => 'private',
+            'serve' => false,
+            'throw' => false,
+            'report' => false,
+        ],
+        // Applicant documents for the public form / programme applications. PRIVATE: never URL-served (see config/forms.php).
+        'registration_applications' => [
+            'driver' => 'local',
+            'root' => storage_path('app/private/registration-applications'),
+            'visibility' => 'private',
+            'serve' => false,
+            'throw' => false,
+            'report' => false,
+        ],
+
         'public' => [
             'driver' => 'local',
             'root' => storage_path('app/public'),

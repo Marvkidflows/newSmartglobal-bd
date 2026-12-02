@@ -41,6 +41,15 @@ class AuthTokens
         return $user->createToken($name, ['*'], self::expiresAt($user))->plainTextToken;
     }
 
+    /**
+     * Expiring token for a NON-investor portal account (programme participant / SSI Applicant Portal account). Same rule as issue(): every
+     * token has an expiry; the portal passes its own abilities and lifetime.
+     */
+    public static function issuePortal(object $account, string $name, array $abilities, \DateTimeInterface $expiresAt): string
+    {
+        return $account->createToken($name, $abilities, $expiresAt)->plainTextToken;
+    }
+
     /** Revokes every token of the user (password reset, deactivation, e-mail change by someone else). Returns the number revoked. */
     public static function revokeAll(User $user): int
     {

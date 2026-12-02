@@ -1,44 +1,33 @@
 <?php
 // LOCATION: app/Http/Middleware/CheckAccountStatus.php
+//
+// Investor account-status enforcement. The per-status route lists live in config/account_status.php (read through
+// App\Support\AccountStatusPolicy) so Management, the Financial Team and the investor all see the same rules that are enforced here.
+//   deactivated -> token revoked, every request refused (unchanged)
+//   suspended   -> unchanged list: deposits, withdrawals, investments, profile, withdrawal-pin writes refused
+//   frozen      -> unchanged list: deposits, withdrawals, investments, withdrawal-pin writes refused
+//   restricted  -> NEW: withdrawals, investments, withdrawal-pin writes refused (deposits/profile/KYC/messaging stay available)
+//   inactive / unknown -> fail-safe: enforced like suspended
+// Reads (GET) are always allowed.
 
 namespace App\Http\Middleware;
 
+use App\Support\AccountStatusPolicy;
 use Closure;
 use Illuminate\Http\Request;
 
 class CheckAccountStatus
 {
-    /**
-     * Path fragments for endpoints suspended investors cannot WRITE to.
-     * Matches spec: deposits, withdrawals, transfers, referrals, KYC, profile updates.
-     * Reading (GET) these same endpoints is still allowed.
-     */
-    protected array $suspendedBlockedRoutes = [
-        'investor/deposits',
-        'investor/withdrawals',
-        'investor/investments',
-        'investor/profile',       // covers PUT /investor/profile and POST /investor/profile/kyc
-        'investor/withdrawal-pin',
-    ];
-
-    /**
-     * Path fragments frozen investors cannot WRITE to — financial only.
-     */
-    protected array $frozenBlockedRoutes = [
-        'investor/deposits',
-        'investor/withdrawals',
-        'investor/investments',
-        'investor/withdrawal-pin',
-    ];
-
     public function handle(Request $request, Closure $next)
     {
         $user = $request->user();
 
         if (!$user) return $next($request);
 
+        $status = AccountStatusPolicy::normalise($user->status);
+
         // ── DEACTIVATED — kill the token and block immediately, any method ────
-        if ($user->status === 'deactivated') {
+        if ($status === 'deactivated') {
             $user->currentAccessToken()?->delete();
             return response()->json([
                 'success' => false,
@@ -47,34 +36,23 @@ class CheckAccountStatus
             ], 401);
         }
 
-        // ── SUSPENDED — reads always allowed; blocked writes only ─────────────
-        if ($user->status === 'suspended' && $user->role !== 'admin') {
-            $isBlockedWrite = !$request->isMethod('GET')
-                && collect($this->suspendedBlockedRoutes)
-                    ->some(fn($route) => $request->is("api/investor-investment/{$route}*"));
-
-            if ($isBlockedWrite) {
-                return response()->json([
-                    'success' => false,
-                    'status'  => 'suspended',
-                    'message' => 'Your account is suspended. This action is currently disabled — please contact support.',
-                ], 403);
-            }
+        if ($status === 'active' || $user->role === 'admin' || $request->isMethod('GET')) {
+            return $next($request);
         }
 
-        // ── FROZEN — reads always allowed; blocked financial writes only ───────
-        if ($user->status === 'frozen' && $user->role !== 'admin') {
-            $isBlockedWrite = !$request->isMethod('GET')
-                && collect($this->frozenBlockedRoutes)
-                    ->some(fn($route) => $request->is("api/investor-investment/{$route}*"));
+        $blocked = collect(AccountStatusPolicy::blockedWriteRoutes($status))
+            ->some(fn ($route) => $request->is("api/investor-investment/{$route}*"));
 
-            if ($isBlockedWrite) {
-                return response()->json([
-                    'success' => false,
-                    'status'  => 'frozen',
-                    'message' => 'Your account is frozen. Financial operations are disabled until further notice.',
-                ], 403);
-            }
+        if ($blocked) {
+            $info = AccountStatusPolicy::describe($user);
+            return response()->json([
+                'success'      => false,
+                'status'       => $status,
+                'code'         => 'account_' . $status,
+                'message'      => $info['message'] ?? 'This action is not available for your account. Please contact support.',
+                'restrictions' => $info['restrictions'],
+                'support_path' => $info['support_path'],
+            ], 403);
         }
 
         return $next($request);

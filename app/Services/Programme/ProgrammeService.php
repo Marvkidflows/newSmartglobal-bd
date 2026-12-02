@@ -1,0 +1,160 @@
+<?php
+// LOCATION: app/Services/Programme/ProgrammeService.php
+//
+// Single place for programme-dashboard rules. IMPORTANT: nothing here touches wallets, ledgers, transactions, investor accounts or KYC.
+// A benefit "state" is a RECORD of a decision; it never moves money.
+
+namespace App\Services\Programme;
+
+use App\Models\Programme\{ProgrammeActivityLog, ProgrammeAuditLog, ProgrammeBenefit, ProgrammeBenefitDecision, ProgrammeEnrolment, ProgrammeNotification,
+    ProgrammeParticipant, ProgrammeSetting, ProgrammeTask, ProgrammeTaskAssignment};
+use App\Models\User;
+use App\Support\Programmes\ProgrammeCatalog;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
+
+class ProgrammeService
+{
+    /** Allowed application moves. approved/rejected/closed are decisions (Gate programme.decide); the rest are review steps (programme.review). */
+    public const TRANSITIONS = [
+        'submitted'           => ['under_review'],
+        'under_review'        => ['pending_information', 'approved', 'rejected'],
+        'pending_information' => ['under_review'],
+        'approved'            => ['closed'],
+        'rejected'            => ['closed'],
+        'closed'              => [],
+    ];
+    public const DECISION_STATES = ['approved', 'rejected', 'closed'];
+
+    // ── INTEGRATION SEAM ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+    // The future registration/Form Management integration calls this with: participant identity, programme key, its own application id, and the
+    // approved-form fields. It is NOT wired to any route here, and it assumes nothing about the registration system's tables or controllers.
+    public function createEnrolment(array $identity, string $programmeKey, ?string $externalRef = null, array $profile = []): ProgrammeEnrolment
+    {
+        if (!ProgrammeCatalog::exists($programmeKey)) throw new InvalidArgumentException("Unknown programme [$programmeKey].");
+        return DB::transaction(function () use ($identity, $programmeKey, $externalRef, $profile) {
+            $email = strtolower(trim($identity['email']));
+            $participant = ProgrammeParticipant::where('email', $email)->first();
+            if (!$participant) {
+                $participant = new ProgrammeParticipant(['full_name' => $identity['full_name'], 'email' => $email, 'phone' => $identity['phone'] ?? null,
+                    'password' => $identity['password'] ?? Str::random(40)]);
+                $participant->save();
+            }
+            if (ProgrammeEnrolment::where('participant_id', $participant->id)->where('programme_key', $programmeKey)->exists()) {
+                throw new InvalidArgumentException('This participant already has an application for this programme.');
+            }
+            $e = new ProgrammeEnrolment();
+            $e->forceFill(['reference' => $this->newReference($programmeKey), 'participant_id' => $participant->id, 'programme_key' => $programmeKey,
+                'status' => 'submitted', 'external_application_ref' => $externalRef, 'profile' => $profile, 'submitted_at' => now()])->save();
+            $this->log($e, 'application_submitted', 'Application submitted', 'system');
+            $this->notify($e, 'application_submitted', 'Application received', 'Your application has been received and will be reviewed.');
+            return $e;
+        });
+    }
+
+    public function newReference(string $programmeKey): string
+    {
+        do {
+            $ref = ProgrammeCatalog::REFERENCE_PREFIX[$programmeKey] . '-' . now()->format('Y') . '-' . strtoupper(Str::random(6));
+        } while (ProgrammeEnrolment::where('reference', $ref)->exists());
+        return $ref;
+    }
+
+    public function transition(ProgrammeEnrolment $e, string $to, User $actor, ?string $note = null): ProgrammeEnrolment
+    {
+        $allowed = self::TRANSITIONS[$e->status] ?? [];
+        if (!in_array($to, $allowed, true)) throw new InvalidArgumentException("An application cannot move from {$e->status} to {$to}.");
+        return DB::transaction(function () use ($e, $to, $actor, $note) {
+            $from = $e->status;
+            $e->forceFill(['status' => $to] + (in_array($to, self::DECISION_STATES, true) ? ['decided_at' => now(), 'decided_by' => $actor->id, 'decision_note' => $note] : []))->save();
+            $this->log($e, 'status_' . $to, 'Application status changed to ' . str_replace('_', ' ', $to), 'staff');
+            $this->notify($e, 'status_changed', 'Application update', 'Your application status is now: ' . str_replace('_', ' ', $to) . '.');
+            $this->audit($actor, 'enrolment.status', $e->programme_key, 'enrolment', $e->id, ['from' => $from, 'to' => $to]);
+            return $e->fresh();
+        });
+    }
+
+    // ── tasks ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+    /** Assign a PUBLISHED task of the same programme to APPROVED enrolments of that programme only. Returns the number assigned. */
+    public function assignTask(ProgrammeTask $task, array $enrolmentIds, User $actor): int
+    {
+        if ($task->status !== 'published') throw new InvalidArgumentException('Only a published task can be assigned.');
+        $n = 0;
+        foreach (ProgrammeEnrolment::whereIn('id', $enrolmentIds)->where('programme_key', $task->programme_key)->where('status', 'approved')->get() as $e) {
+            $a = ProgrammeTaskAssignment::firstOrCreate(['task_id' => $task->id, 'enrolment_id' => $e->id], ['status' => 'assigned']);
+            if ($a->wasRecentlyCreated) {
+                $n++;
+                $this->log($e, 'task_assigned', 'Task assigned: ' . $task->title, 'staff');
+                $this->notify($e, 'task_assigned', 'New task', $task->title);
+            }
+        }
+        $this->audit($actor, 'task.assign', $task->programme_key, 'task', $task->id, ['count' => $n]);
+        return $n;
+    }
+
+    /** Participant action. A task that does not require review is completed by the submission itself; otherwise it waits for staff. */
+    public function submitTask(ProgrammeTaskAssignment $a, ?string $response): ProgrammeTaskAssignment
+    {
+        if (in_array($a->status, ['completed', 'submitted'], true)) throw new InvalidArgumentException('This task has already been submitted.');
+        if ($a->task->status !== 'published') throw new InvalidArgumentException('This task is no longer open.');
+        $direct = !$a->task->requires_review;
+        $a->forceFill(['status' => $direct ? 'completed' : 'submitted', 'response' => $response, 'submitted_at' => now(), 'completed_at' => $direct ? now() : null])->save();
+        $this->log($a->enrolment, $direct ? 'task_completed' : 'task_submitted', ($direct ? 'Completed: ' : 'Submitted for review: ') . $a->task->title, 'participant');
+        return $a;
+    }
+
+    public function reviewTask(ProgrammeTaskAssignment $a, bool $accept, User $actor, ?string $note): ProgrammeTaskAssignment
+    {
+        if ($a->status !== 'submitted') throw new InvalidArgumentException('Only a submitted task can be reviewed.');
+        $a->forceFill(['status' => $accept ? 'completed' : 'returned', 'completed_at' => $accept ? now() : null, 'reviewed_by' => $actor->id, 'review_note' => $note])->save();
+        $this->log($a->enrolment, $accept ? 'task_completed' : 'task_returned', ($accept ? 'Task completed: ' : 'Task returned for changes: ') . $a->task->title, 'staff');
+        $this->notify($a->enrolment, 'task_reviewed', $accept ? 'Task completed' : 'Task needs changes', $a->task->title);
+        $this->audit($actor, 'task.review', $a->task->programme_key, 'assignment', $a->id, ['accepted' => $accept]);
+        return $a;
+    }
+
+    // ── benefits (records only) ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+    public const BENEFIT_STATES = ['eligible', 'approved', 'issued', 'declined'];
+    public const BENEFIT_MOVES = [null => ['eligible', 'declined'], 'eligible' => ['approved', 'declined'], 'approved' => ['issued', 'declined'], 'declined' => [], 'issued' => []];
+
+    public function recordBenefitDecision(ProgrammeBenefit $b, ProgrammeEnrolment $e, string $state, User $actor, ?string $note): ProgrammeBenefitDecision
+    {
+        if ($b->programme_key !== $e->programme_key) throw new InvalidArgumentException('That benefit does not belong to this participant\'s programme.');
+        if (!$b->rules_active) throw new InvalidArgumentException('This benefit\'s rules have not been defined and activated by Management; no decision can be recorded.');
+        if (!$e->isApproved()) throw new InvalidArgumentException('Benefit decisions can only be recorded for approved participants.');
+        $d = ProgrammeBenefitDecision::where('benefit_id', $b->id)->where('enrolment_id', $e->id)->first();
+        $moves = self::BENEFIT_MOVES[$d?->state ?? null] ?? [];
+        if (!in_array($state, $moves, true)) throw new InvalidArgumentException('That benefit decision is not an allowed next step.');
+        $d = $d ?: new ProgrammeBenefitDecision(['benefit_id' => $b->id, 'enrolment_id' => $e->id]);
+        $d->forceFill(['state' => $state, 'note' => $note, 'decided_by' => $actor->id])->save();
+        $this->log($e, 'benefit_' . $state, $b->title . ': ' . $state, 'staff');
+        $this->notify($e, 'benefit_update', 'Benefit update', $b->title . ' — ' . $state);
+        $this->audit($actor, 'benefit.' . $state, $b->programme_key, 'benefit_decision', $d->id, ['benefit' => $b->benefit_key, 'enrolment' => $e->id]);
+        return $d;
+    }
+
+    // ── shared helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+    public function log(ProgrammeEnrolment $e, string $action, ?string $summary, string $actorType = 'participant'): void
+    {
+        ProgrammeActivityLog::create(['enrolment_id' => $e->id, 'action' => $action, 'summary' => $summary, 'actor_type' => $actorType, 'created_at' => now()]);
+    }
+
+    public function notify(ProgrammeEnrolment $e, string $type, string $title, ?string $message = null): ProgrammeNotification
+    {
+        return ProgrammeNotification::create(['participant_id' => $e->participant_id, 'enrolment_id' => $e->id, 'type' => $type, 'title' => $title, 'message' => $message]);
+    }
+
+    public function audit(User $actor, string $action, ?string $programmeKey, ?string $entityType = null, ?int $entityId = null, array $details = []): void
+    {
+        ProgrammeAuditLog::create(['actor_id' => $actor->id, 'actor_role' => $actor->role, 'action' => $action, 'programme_key' => $programmeKey,
+            'entity_type' => $entityType, 'entity_id' => $entityId, 'details' => $details, 'created_at' => now()]);
+    }
+
+    /** Settings row for a programme, created lazily from the catalog. Dates are DATA and are never defaulted in code. */
+    public function setting(string $key): ProgrammeSetting
+    {
+        $c = ProgrammeCatalog::get($key);
+        return ProgrammeSetting::firstOrCreate(['programme_key' => $key], ['title' => $c['title'], 'programme_label' => $c['label']]);
+    }
+}

@@ -22,6 +22,8 @@ class DatabaseSeeder extends Seeder
                 DemoDataSeeder::class,
                 InvestmentPlanSeeder::class,
                 TaskTypeSeeder::class,
+                ProgrammeCatalogSeeder::class,
+                ProgrammeDemoSeeder::class,
             ]);
             return;
         }
@@ -29,6 +31,7 @@ class DatabaseSeeder extends Seeder
         $this->command?->warn('APP_ENV is "' . (app()->environment() ?: 'empty') . '": demo accounts and demo data are NOT created. Seeding reference data only.');
         $this->call([
             TaskTypeSeeder::class,
+            ProgrammeCatalogSeeder::class,   // reference data only (programme settings + flyer-advertised benefits with rules inactive)
         ]);
     }
 }

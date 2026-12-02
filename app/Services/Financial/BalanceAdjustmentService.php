@@ -179,6 +179,7 @@ class BalanceAdjustmentService
                         throw ValidationException::withMessages(['type' => ['Only an active account can be frozen.']]);
                     }
                     $u->forceFill(['status' => 'frozen'])->save();
+                    \App\Models\AccountStatusChange::record($u, 'active', 'frozen', 'freeze', $actor, $reason, 'balance_adjustment');
                     break;
                 case 'unfreeze':
                     // R9: unfreezing must never reactivate a suspended / deactivated / inactive account — only a frozen one returns to active.
@@ -186,6 +187,7 @@ class BalanceAdjustmentService
                         throw ValidationException::withMessages(['type' => ['Only a frozen account can be unfrozen. Use activate to reinstate a suspended or deactivated account.']]);
                     }
                     $u->forceFill(['status' => 'active'])->save();
+                    \App\Models\AccountStatusChange::record($u, 'frozen', 'active', 'unfreeze', $actor, $reason, 'balance_adjustment');
                     break;
             }
 

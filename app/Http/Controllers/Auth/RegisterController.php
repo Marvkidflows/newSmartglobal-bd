@@ -74,6 +74,26 @@ class RegisterController extends Controller
     // All of that work runs AFTER the response has been sent, and the response is padded to a minimum duration, so neither content nor timing
     // distinguishes the cases. The phone number is only format-checked here; whether it is already registered is decided after the email is proven.
     // No Telegram alert, tracker record or referral event is produced here: those happen when the account is actually created.
+    // ── Legacy web (Blade) GET entry points ────────────────────────────────────────────────────────────────────────────────────────
+    // routes/web.php has always pointed GET /register, /register/verify-email and /register/stage2-4 at showStage1-4, but those methods did
+    // not exist (any direct hit was a 500). The real registration is the React wizard (POST /api/register/stage1 -> verify OTP -> stage2-4),
+    // and the old Blade stage views post to routes that are not registered. So these entry points now send the visitor to the React
+    // registration page. Route names are kept because Blade pages link with route('register'). Nothing about OTP, KYC or account creation
+    // changes: the React page resumes the correct stage from the API.
+    public function showStage1(Request $request) { return $this->toFrontendRegister($request); }
+    public function showStage2(Request $request) { return $this->toFrontendRegister($request); }
+    public function showStage3(Request $request) { return $this->toFrontendRegister($request); }
+    public function showStage4(Request $request) { return $this->toFrontendRegister($request); }
+
+    private function toFrontendRegister(Request $request)
+    {
+        // App\Support\FrontendRedirect is the single place that decides legacy-URL targets (config only, staging guard, no open redirect).
+        // Only a well-formed referral code is forwarded.
+        $target = \App\Support\FrontendRedirect::target($request, '/register', ['ref' => '/^[A-Za-z0-9_-]{1,64}$/']);
+        abort_if($target === null, 404);
+        return redirect()->away($target, 302);
+    }
+
     public function submitStage1(Request $request)
     {
         $started = microtime(true);

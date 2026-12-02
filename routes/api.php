@@ -153,6 +153,8 @@ Route::middleware(['auth:sanctum', 'staff.active'])->group(function () {   // R9
             'balance'            => (float) ($user->balance ?? 0),
             'referral_code'      => $user->referral_code ?? null,
             'status'             => $user->status ?? 'active',
+            // What the current status limits, in plain language, plus where to get help (in-dashboard messaging). Shown on the investor dashboard.
+            'account_restrictions' => \App\Support\AccountStatusPolicy::describe($user),
             // Gaming & Prediction / dashboard routing depends on this:
             // 1 = account created, 2 = KYC done, 3 = investor profile done,
             // 4 = fully registered. Admins are always effectively "done"
@@ -320,6 +322,7 @@ Route::get('/investor/deposits/{deposit}',          [InvestorDepositController::
         Route::get('/dashboard',  [RegistrationDashboardController::class, 'summary'])->name('dashboard');
         Route::get('/activity',   [RegistrationDashboardController::class, 'activity'])->name('activity');
         Route::get('/team',       [RegistrationApplicationController::class, 'team'])->name('team');
+        Route::get('/referral-activity', [\App\Http\Controllers\Registration\RegistrationReferralActivityController::class, 'index'])->name('referral-activity');   // read-only, no amounts
         Route::get('/profile',            [\App\Http\Controllers\Registration\RegistrationProfileController::class, 'show'])->name('profile.show');
         Route::post('/profile/password',  [\App\Http\Controllers\Registration\RegistrationProfileController::class, 'changePassword'])->middleware('throttle:5,1')->name('profile.password');
 
@@ -480,6 +483,20 @@ Route::get('/investor/deposits/{deposit}',          [InvestorDepositController::
 Route::post('/users/{user}/freeze',     [AdminUserController::class, 'freeze'])->name('users.freeze');
 Route::post('/users/{user}/unfreeze',   [AdminUserController::class, 'unfreeze'])->name('users.unfreeze');
 Route::post('/users/{user}/deactivate', [AdminUserController::class, 'deactivate'])->name('users.deactivate');
+        // Investor 'restricted' status (explicit policy in config/account_status.php) + full status audit trail. Management (admin) only.
+        Route::post('/users/{user}/restrict',       [AdminUserController::class, 'restrict'])->name('users.restrict');
+        Route::post('/users/{user}/unrestrict',     [AdminUserController::class, 'unrestrict'])->name('users.unrestrict');
+        Route::get('/users/{user}/status-history',  [AdminUserController::class, 'statusHistory'])->name('users.status-history');
+
+        // Registration Team staff management (Management only; registration_member / registration_lead accounts only).
+        Route::get('/registration-team',                         [\App\Http\Controllers\Admin\AdminRegistrationTeamController::class, 'index'])->name('registration-team.index');
+        Route::post('/registration-team',                        [\App\Http\Controllers\Admin\AdminRegistrationTeamController::class, 'store'])->middleware('throttle:20,1')->name('registration-team.store');
+        Route::get('/registration-team-audit',                   [\App\Http\Controllers\Admin\AdminRegistrationTeamController::class, 'audit'])->name('registration-team.audit');
+        Route::post('/registration-team/{user}/invite',          [\App\Http\Controllers\Admin\AdminRegistrationTeamController::class, 'resendInvitation'])->whereNumber('user')->middleware('throttle:10,1')->name('registration-team.invite');
+        Route::patch('/registration-team/{user}/role',           [\App\Http\Controllers\Admin\AdminRegistrationTeamController::class, 'role'])->whereNumber('user')->name('registration-team.role');
+        Route::post('/registration-team/{user}/status',          [\App\Http\Controllers\Admin\AdminRegistrationTeamController::class, 'status'])->whereNumber('user')->name('registration-team.status');
+        Route::post('/registration-team/{user}/reassign',        [\App\Http\Controllers\Admin\AdminRegistrationTeamController::class, 'reassign'])->whereNumber('user')->name('registration-team.reassign');
+        Route::get('/registration-team/{user}/activity',         [\App\Http\Controllers\Admin\AdminRegistrationTeamController::class, 'activity'])->whereNumber('user')->name('registration-team.activity');
  
 
         // Email OTP verification — admin controls
@@ -987,3 +1004,8 @@ require __DIR__ . '/mailing.php';
 
 // TASK 4 — News & Media module. Self-contained route file.
 require __DIR__ . '/news.php';
+
+require __DIR__ . '/programmes.php';
+
+// CENTRAL FORM MANAGEMENT SYSTEM — public/programme/recruitment forms, applications, Registration Team workspace. Self-contained route file.
+require __DIR__ . '/forms.php';

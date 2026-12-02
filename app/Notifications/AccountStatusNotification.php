@@ -37,6 +37,8 @@ class AccountStatusNotification extends Notification
             'frozen'     => 'Your Account Has Been Frozen',
             'activated'  => 'Your Account Has Been Reactivated',
             'unfrozen'   => 'Your Account Freeze Has Been Lifted',
+            'restricted'   => 'Your Account Has Been Restricted',
+            'unrestricted' => 'Your Account Restriction Has Been Lifted',
         ];
 
         $subject = $subjects[$this->action] ?? 'Account Status Update';

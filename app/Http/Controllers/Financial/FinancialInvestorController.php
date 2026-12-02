@@ -161,6 +161,11 @@ class FinancialInvestorController extends Controller
             'withdrawals'     => $withdrawals,
             'balance_history' => $balanceHistory,
             'audit_history'   => $auditHistory,
+            // Read-only: what the investor's current status restricts (so the Financial Team knows why an operation may be refused) and the
+            // recent status history. The Financial Team cannot change account status — that stays with Management (admin).
+            'account_restrictions' => \App\Support\AccountStatusPolicy::describe($user),
+            'status_history'  => \App\Models\AccountStatusChange::with('actor:id,name,role')->where('user_id', $user->id)->latest('id')->limit(20)->get()
+                ->map(fn ($c) => collect($c->present())->except(['reason'])->all()),
         ]);
     }
 

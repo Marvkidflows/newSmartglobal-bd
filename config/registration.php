@@ -54,4 +54,7 @@ return [
     'resume_request_cooldown_sec' => (int) env('REGISTRATION_RESUME_REQUEST_COOLDOWN_SEC', 60), // minimum gap between codes for one account
     'resume_requests_per_hour'    => (int) env('REGISTRATION_RESUME_REQUESTS_PER_HOUR', 5),    // caps both inbox-flooding and guessing
     'resume_mailer'               => env('REGISTRATION_RESUME_MAILER', 'brevo'),               // same transport as the existing OTP email
+
+    // Management-controlled portal access (programme participants / Applicant Portal). Invitation links expire after this many hours.
+    'portal_invitation_ttl_hours' => (int) env('PORTAL_INVITATION_TTL_HOURS', 168),
 ];

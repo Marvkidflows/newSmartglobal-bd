@@ -1,0 +1,237 @@
+<?php
+// LOCATION: app/Http/Controllers/Programme/ProgrammeStaffController.php
+//
+// Staff side. Mounted under the EXISTING registration.team middleware (registration_member / registration_lead / admin; financial and MarvFlow staff
+// are refused), and each action additionally checks a narrower Gate (see ProgrammeServiceProvider). Every write is recorded in programme_audit_logs.
+
+namespace App\Http\Controllers\Programme;
+
+use App\Http\Controllers\Controller;
+use App\Models\Programme\{ProgrammeAnnouncement, ProgrammeAuditLog, ProgrammeBenefit, ProgrammeEnrolment, ProgrammeResource, ProgrammeSupportRequest, ProgrammeTask, ProgrammeTaskAssignment};
+use App\Services\Programme\ProgrammeService;
+use App\Support\Programmes\ProgrammeCatalog;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\Rule;
+use InvalidArgumentException;
+
+class ProgrammeStaffController extends Controller
+{
+    public function __construct(private ProgrammeService $svc) {}
+
+    private function can(string $ability): void { Gate::authorize($ability); }
+
+    private function keyRule(): array { return ['required', Rule::in(ProgrammeCatalog::keys())]; }
+
+    // ── participants / applications ─────────────────────────────────────────────────────────────────────────────────────────────────────
+    public function summary()
+    {
+        $this->can('programme.view');
+        $out = [];
+        foreach (ProgrammeCatalog::all() as $key => $c) {
+            $q = ProgrammeEnrolment::where('programme_key', $key);
+            $out[] = ['programme_key' => $key, 'title' => $c['title'], 'total' => (clone $q)->count(), 'pending' => (clone $q)->whereIn('status', ['submitted', 'under_review', 'pending_information'])->count(),
+                'approved' => (clone $q)->where('status', 'approved')->count()];
+        }
+        return response()->json(['programmes' => $out]);
+    }
+
+    public function enrolments(Request $r)
+    {
+        $this->can('programme.view');
+        $q = ProgrammeEnrolment::with('participant:id,full_name,email')->orderByDesc('id');
+        if ($r->filled('programme_key')) $q->where('programme_key', $r->string('programme_key'));
+        if ($r->filled('status')) $q->where('status', $r->string('status'));
+        return response()->json(['enrolments' => $q->limit(200)->get()->map(fn ($e) => $this->enrolment($e))]);
+    }
+
+    public function showEnrolment(int $id)
+    {
+        $this->can('programme.view');
+        $e = ProgrammeEnrolment::with('participant:id,full_name,email,phone')->findOrFail($id);
+        return response()->json(['enrolment' => $this->enrolment($e) + ['decision_note' => $e->decision_note, 'profile' => $e->profile],
+            'tasks' => ProgrammeTaskAssignment::with('task:id,title')->where('enrolment_id', $e->id)->get(),
+            'decisions' => $e->decisions()->with('benefit:id,title')->get(),                      // includes staff notes: staff-only
+            'activity' => $e->activity()->limit(100)->get()]);
+    }
+
+    // ── tasks ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+    public function tasks(Request $r)
+    {
+        $this->can('programme.view');
+        $q = ProgrammeTask::withCount(['assignments', 'assignments as completed_count' => fn ($q) => $q->where('status', 'completed')])->orderByDesc('id');
+        if ($r->filled('programme_key')) $q->where('programme_key', $r->string('programme_key'));
+        return response()->json(['tasks' => $q->get()]);
+    }
+
+    public function storeTask(Request $r)
+    {
+        $this->can('programme.manage-content');
+        $d = $r->validate(['programme_key' => $this->keyRule(), 'title' => 'required|string|max:200', 'description' => 'nullable|string|max:5000', 'category' => 'nullable|string|max:40',
+            'status' => ['nullable', Rule::in(['draft', 'published'])], 'requires_review' => 'boolean', 'due_at' => 'nullable|date']);
+        $t = ProgrammeTask::create($d + ['created_by' => $r->user()->id]);
+        $this->svc->audit($r->user(), 'task.create', $t->programme_key, 'task', $t->id);
+        return response()->json(['task' => $t], 201);
+    }
+
+    public function updateTask(Request $r, int $id)
+    {
+        $this->can('programme.manage-content');
+        $d = $r->validate(['title' => 'sometimes|string|max:200', 'description' => 'nullable|string|max:5000', 'category' => 'nullable|string|max:40',
+            'status' => ['sometimes', Rule::in(['draft', 'published', 'closed'])], 'requires_review' => 'sometimes|boolean', 'due_at' => 'nullable|date']);
+        $t = ProgrammeTask::findOrFail($id); $t->fill($d)->save();   // programme_key is not in the validated set: a task cannot be moved between programmes
+        $this->svc->audit($r->user(), 'task.update', $t->programme_key, 'task', $t->id, array_keys($d));
+        return response()->json(['task' => $t]);
+    }
+
+    public function assignTask(Request $r, int $id)
+    {
+        $this->can('programme.manage-content');
+        $d = $r->validate(['enrolment_ids' => 'nullable|array', 'enrolment_ids.*' => 'integer', 'all_approved' => 'boolean']);
+        $t = ProgrammeTask::findOrFail($id);
+        $ids = !empty($d['all_approved']) ? ProgrammeEnrolment::where('programme_key', $t->programme_key)->where('status', 'approved')->pluck('id')->all() : ($d['enrolment_ids'] ?? []);
+        try { $n = $this->svc->assignTask($t, $ids, $r->user()); } catch (InvalidArgumentException $x) { return response()->json(['message' => $x->getMessage()], 422); }
+        return response()->json(['assigned' => $n]);
+    }
+
+    public function reviewAssignment(Request $r, int $id)
+    {
+        $this->can('programme.review');
+        $d = $r->validate(['accept' => 'required|boolean', 'note' => 'nullable|string|max:2000']);
+        $a = ProgrammeTaskAssignment::with('task', 'enrolment')->findOrFail($id);
+        try { $a = $this->svc->reviewTask($a, (bool) $d['accept'], $r->user(), $d['note'] ?? null); } catch (InvalidArgumentException $x) { return response()->json(['message' => $x->getMessage()], 422); }
+        return response()->json(['assignment' => $a]);
+    }
+
+    // ── announcements / resources ───────────────────────────────────────────────────────────────────────────────────────────────────────
+    public function storeAnnouncement(Request $r)
+    {
+        $this->can('programme.manage-content');
+        $d = $r->validate(['programme_key' => $this->keyRule(), 'title' => 'required|string|max:200', 'body' => 'required|string|max:10000', 'publish' => 'boolean', 'expires_at' => 'nullable|date']);
+        $a = ProgrammeAnnouncement::create(['programme_key' => $d['programme_key'], 'title' => $d['title'], 'body' => $d['body'], 'expires_at' => $d['expires_at'] ?? null,
+            'is_published' => !empty($d['publish']), 'published_at' => !empty($d['publish']) ? now() : null, 'created_by' => $r->user()->id]);
+        if ($a->is_published) {
+            foreach (ProgrammeEnrolment::where('programme_key', $a->programme_key)->where('status', 'approved')->get() as $e) $this->svc->notify($e, 'announcement', $a->title, null);
+        }
+        $this->svc->audit($r->user(), 'announcement.create', $a->programme_key, 'announcement', $a->id, ['published' => $a->is_published]);
+        return response()->json(['announcement' => $a], 201);
+    }
+
+    public function deleteAnnouncement(Request $r, int $id)
+    {
+        $this->can('programme.manage-content');
+        $a = ProgrammeAnnouncement::findOrFail($id); $a->delete();
+        $this->svc->audit($r->user(), 'announcement.delete', $a->programme_key, 'announcement', $id);
+        return response()->json(['success' => true]);
+    }
+
+    public function storeResource(Request $r)
+    {
+        $this->can('programme.manage-content');
+        $d = $r->validate(['programme_key' => $this->keyRule(), 'title' => 'required|string|max:200', 'description' => 'nullable|string|max:2000', 'kind' => ['required', Rule::in(['link', 'document', 'video'])],
+            'url' => 'required|url|max:1000', 'publish' => 'boolean']);
+        $x = ProgrammeResource::create(['programme_key' => $d['programme_key'], 'title' => $d['title'], 'description' => $d['description'] ?? null, 'kind' => $d['kind'], 'url' => $d['url'],
+            'is_published' => !empty($d['publish']), 'created_by' => $r->user()->id]);
+        $this->svc->audit($r->user(), 'resource.create', $x->programme_key, 'resource', $x->id);
+        return response()->json(['resource' => $x], 201);
+    }
+
+    public function deleteResource(Request $r, int $id)
+    {
+        $this->can('programme.manage-content');
+        $x = ProgrammeResource::findOrFail($id); $x->delete();
+        $this->svc->audit($r->user(), 'resource.delete', $x->programme_key, 'resource', $id);
+        return response()->json(['success' => true]);
+    }
+
+    // ── benefits (information + decision RECORDS) ───────────────────────────────────────────────────────────────────────────────────────
+    public function benefits(Request $r)
+    {
+        $this->can('programme.view');
+        $q = ProgrammeBenefit::orderBy('programme_key')->orderBy('id');
+        if ($r->filled('programme_key')) $q->where('programme_key', $r->string('programme_key'));
+        return response()->json(['benefits' => $q->get()]);
+    }
+
+    public function updateBenefit(Request $r, int $id)
+    {
+        $this->can('programme.manage-content');
+        $d = $r->validate(['information' => 'nullable|string|max:5000']);
+        $b = ProgrammeBenefit::findOrFail($id); $b->fill($d)->save();
+        $this->svc->audit($r->user(), 'benefit.information', $b->programme_key, 'benefit', $b->id);
+        return response()->json(['benefit' => $b]);
+    }
+
+    /** Management only: switch a benefit's rules on/off. Until on, no decision can be recorded and no participant sees a state. */
+    public function setBenefitRules(Request $r, int $id)
+    {
+        $this->can('programme.manage-rules');
+        $d = $r->validate(['active' => 'required|boolean']);
+        $b = ProgrammeBenefit::findOrFail($id); $b->forceFill(['rules_active' => $d['active']])->save();
+        $this->svc->audit($r->user(), $d['active'] ? 'benefit.rules_activated' : 'benefit.rules_deactivated', $b->programme_key, 'benefit', $b->id);
+        return response()->json(['benefit' => $b]);
+    }
+
+    public function benefitDecision(Request $r, int $id)
+    {
+        $d = $r->validate(['enrolment_id' => 'required|integer', 'state' => ['required', Rule::in(ProgrammeService::BENEFIT_STATES)], 'note' => 'nullable|string|max:2000']);
+        $this->can($d['state'] === 'issued' ? 'programme.issue-benefit' : 'programme.decide-benefit');
+        $b = ProgrammeBenefit::findOrFail($id); $e = ProgrammeEnrolment::findOrFail($d['enrolment_id']);
+        try { $row = $this->svc->recordBenefitDecision($b, $e, $d['state'], $r->user(), $d['note'] ?? null); } catch (InvalidArgumentException $x) { return response()->json(['message' => $x->getMessage()], 422); }
+        return response()->json(['decision' => $row]);
+    }
+
+    // ── settings / support / notifications / audit ──────────────────────────────────────────────────────────────────────────────────────
+    public function updateSettings(Request $r, string $key)
+    {
+        $this->can('programme.manage-settings');
+        abort_unless(ProgrammeCatalog::exists($key), 404);
+        $d = $r->validate(['registration_opens_at' => 'nullable|date', 'registration_closes_at' => 'nullable|date|after_or_equal:registration_opens_at', 'overview' => 'nullable|string|max:5000',
+            'support_contact' => 'nullable|string|max:1000', 'features' => 'nullable|array']);
+        $s = $this->svc->setting($key); $s->fill($d)->forceFill(['updated_by' => $r->user()->id])->save();
+        $this->svc->audit($r->user(), 'settings.update', $key, 'settings', $s->id, array_keys($d));
+        return response()->json(['setting' => $s]);
+    }
+
+    public function supportRequests(Request $r)
+    {
+        $this->can('programme.view');
+        $q = ProgrammeSupportRequest::with('enrolment:id,reference,programme_key')->orderByDesc('id');
+        if ($r->filled('status')) $q->where('status', $r->string('status'));
+        return response()->json(['requests' => $q->limit(200)->get()]);
+    }
+
+    public function replySupport(Request $r, int $id)
+    {
+        $this->can('programme.review');
+        $d = $r->validate(['reply' => 'required|string|max:5000']);
+        $s = ProgrammeSupportRequest::with('enrolment')->findOrFail($id);
+        $s->forceFill(['reply' => $d['reply'], 'status' => 'answered', 'replied_by' => $r->user()->id, 'replied_at' => now()])->save();
+        $this->svc->notify($s->enrolment, 'support_reply', 'Support reply', $s->subject);
+        $this->svc->audit($r->user(), 'support.reply', $s->enrolment->programme_key, 'support', $s->id);
+        return response()->json(['request' => $s]);
+    }
+
+    public function notify(Request $r)
+    {
+        $this->can('programme.manage-content');
+        $d = $r->validate(['programme_key' => $this->keyRule(), 'title' => 'required|string|max:200', 'message' => 'nullable|string|max:2000']);
+        $n = 0;
+        foreach (ProgrammeEnrolment::where('programme_key', $d['programme_key'])->where('status', 'approved')->get() as $e) { $this->svc->notify($e, 'staff_notice', $d['title'], $d['message'] ?? null); $n++; }
+        $this->svc->audit($r->user(), 'notify.programme', $d['programme_key'], null, null, ['recipients' => $n]);
+        return response()->json(['sent' => $n]);
+    }
+
+    public function audit(Request $r)
+    {
+        $this->can('programme.view');
+        $q = ProgrammeAuditLog::orderByDesc('id'); if ($r->filled('programme_key')) $q->where('programme_key', $r->string('programme_key'));
+        return response()->json(['audit' => $q->limit(200)->get()]);
+    }
+
+    private function enrolment(ProgrammeEnrolment $e): array
+    {
+        return ['id' => $e->id, 'reference' => $e->reference, 'programme_key' => $e->programme_key, 'status' => $e->status, 'submitted_at' => $e->submitted_at,
+            'participant' => $e->participant ? ['id' => $e->participant->id, 'full_name' => $e->participant->full_name, 'email' => $e->participant->email] : null];
+    }
+}

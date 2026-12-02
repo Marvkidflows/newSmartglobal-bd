@@ -11,9 +11,12 @@ use App\Models\User;
 
 class LoginController extends Controller
 {
-    public function showLoginForm()
+    public function showLoginForm(\Illuminate\Http\Request $request)
     {
-        return view('auth.login');
+        // Real sign-in is the React app (POST /api/login). A direct visit to the backend's /login goes there via the shared legacy-URL helper;
+        // if FRONTEND_URL is not usable (e.g. not set on staging) the old Blade page is shown exactly as before.
+        $target = \App\Support\FrontendRedirect::target($request, '/login');
+        return $target !== null ? redirect()->away($target, 302) : view('auth.login');
     }
 
     public function login(Request $request)

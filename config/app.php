@@ -67,6 +67,9 @@ return [
 
     'frontend_url' => env('FRONTEND_URL', 'https://smartsysteminvestmentglobal.com'),
 
+    // true only when FRONTEND_URL is explicitly set. Used by App\Support\FrontendRedirect (applicant e-mail links) so a staging backend never links to production by accident.
+    'frontend_url_explicit' => (string) env('FRONTEND_URL', '') !== '',
+
     /*
     |--------------------------------------------------------------------------
     | Application Timezone

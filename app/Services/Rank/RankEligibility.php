@@ -22,7 +22,7 @@ class RankEligibility
         return array_values(array_filter([
             config('ranks.require_active_account') ? [
                 'key' => 'account_active', 'label' => 'Account is active',
-                'description' => 'Suspended, frozen and deactivated accounts cannot be granted a rank.',
+                'description' => 'Suspended, frozen, restricted and deactivated accounts cannot be granted a rank.',
             ] : null,
             config('ranks.require_verified_kyc') ? [
                 'key' => 'kyc_approved', 'label' => 'Account is verified (KYC approved)',

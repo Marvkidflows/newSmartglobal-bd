@@ -225,7 +225,7 @@ class AdminEmailController extends Controller
         $validated = $request->validate([
             'subject'   => ['required', 'string', 'max:255'],
             'body_html' => ['required', 'string', 'max:' . self::BODY_MAX],
-            'filter'    => ['required', 'in:all,active,suspended,frozen,pending_kyc,verified,country,plan'],
+            'filter'    => ['required', 'in:all,active,suspended,frozen,restricted,pending_kyc,verified,country,plan'],
             'country'   => ['nullable', 'string'],
             'plan_id'   => ['nullable', 'exists:investment_plans,id'],
         ]);
@@ -269,6 +269,7 @@ class AdminEmailController extends Controller
             case 'active':      $query->where('status', 'active'); break;
             case 'suspended':   $query->where('status', 'suspended'); break;
             case 'frozen':      $query->where('status', 'frozen'); break;
+            case 'restricted':  $query->where('status', 'restricted'); break;
             case 'pending_kyc': $query->where('kyc_status', 'pending'); break;
             case 'verified':    $query->where('kyc_status', 'approved'); break;
             case 'country':     $query->where('country', $request->get('country')); break;

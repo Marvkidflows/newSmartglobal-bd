@@ -255,7 +255,7 @@ class FinancialEmailController extends AdminEmailController
         $validated = $request->validate([
             'subject'   => ['required', 'string', 'max:255'],
             'body_html' => ['required', 'string', 'max:1572864'],
-            'filter'    => ['required', 'in:all,active,suspended,frozen,pending_kyc,verified,country,plan'],
+            'filter'    => ['required', 'in:all,active,suspended,frozen,restricted,pending_kyc,verified,country,plan'],
             'country'   => ['nullable', 'string', 'required_if:filter,country'],
             'plan_id'   => ['nullable', 'exists:investment_plans,id', 'required_if:filter,plan'],
         ]);

@@ -28,6 +28,9 @@ return Application::configure(basePath: dirname(__DIR__))
             'check.account'       => \App\Http\Middleware\CheckAccountStatus::class,
             'staff.active'        => \App\Http\Middleware\EnsureStaffAccountActive::class,
             'registration.team'   => \App\Http\Middleware\RegistrationTeamMiddleware::class,
+            'portal.participant'  => \App\Http\Middleware\EnsureProgrammeParticipant::class,
+            'programme.enrolment' => \App\Http\Middleware\EnsureProgrammeEnrolmentAccess::class,
+            'portal.applicant'    => \App\Http\Middleware\EnsureApplicantAccount::class,
         ]);
 
         // Role gates must run BEFORE implicit route-model binding. Custom
