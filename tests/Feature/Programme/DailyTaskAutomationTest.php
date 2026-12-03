@@ -88,4 +88,28 @@ class DailyTaskAutomationTest extends ProgrammeTestCase
         $this->assertSame('Read today\'s lesson', $kids['title']);
         $this->assertSame(['06:00', '12:00', '16:00', '20:00'], $kids['slots'], 'changing the wording keeps the four times');
     }
+
+    /** Not only Kids / Business: any programme gets automatic daily tasks once a Lead switches them on, and can be linked to a plan. */
+    public function test_daily_tasks_and_the_plan_link_work_for_every_programme(): void
+    {
+        $this->travelTo(Carbon::parse('2026-12-07 09:00', 'Africa/Lagos')->utc());
+        $this->asStaff($this->lead)->putJson('/api/programmes/staff/settings/family_benefits', ['features' => ['daily_tasks' => [
+            'enabled' => true, 'slots' => ['08:00', '18:00'], 'title' => 'Family check-in', 'description' => 'Share one family update.']]])->assertOk();
+        $plan = \App\Models\InvestmentPlan::create(['name' => 'Family 2027', 'min_amount' => 50, 'max_amount' => 1000, 'status' => 'active']);
+        $this->asStaff($this->lead)->putJson('/api/programmes/staff/settings/family_benefits', ['features' => ['investment_plan_id' => $plan->id]])->assertOk();
+
+        $e = $this->enrol('family@example.test', 'family_benefits', 'under_review');
+        $this->svc->transition($e, 'approved', $this->admin);
+
+        $this->assertSame(2, ProgrammeTaskAssignment::where('enrolment_id', $e->id)->count(), 'two slots configured -> two tasks today');
+        // Each daily task is titled "<title> <n> of <slots> — <day, time>" so participants can tell the slots apart.
+        $titles = ProgrammeTask::where('programme_key', 'family_benefits')->where('category', 'daily')->orderBy('due_at')->pluck('title')->all();
+        $this->assertCount(2, $titles);
+        $this->assertStringStartsWith('Family check-in 1 of 2', $titles[0]);
+        $this->assertStringStartsWith('Family check-in 2 of 2', $titles[1]);
+        $ov = $this->asParticipant($e)->getJson($this->url($e, 'overview'))->assertOk();
+        $this->assertTrue($ov->json('programme.features.daily_tasks.enabled'));
+        $this->assertSame('Family 2027', $ov->json('programme.investment.plan.name'));
+        $this->assertSame(0, ProgrammeTaskAssignment::whereHas('task', fn ($q) => $q->where('programme_key', 'kids_future'))->where('enrolment_id', $e->id)->count(), 'tasks stay in their own programme');
+    }
 }

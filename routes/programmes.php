@@ -70,6 +70,7 @@ Route::middleware(['auth:sanctum', 'staff.active', 'registration.team'])->prefix
     Route::post('/benefits/{id}/rules', [$c, 'setBenefitRules'])->whereNumber('id')->middleware('throttle:20,1')->name('benefits.rules');
     Route::post('/benefits/{id}/decisions', [$c, 'benefitDecision'])->whereNumber('id')->middleware('throttle:60,1')->name('benefits.decision');
     Route::put('/settings/{key}', [$c, 'updateSettings'])->where('key', '[a-z_]+')->name('settings.update');
+    Route::get('/investment-plans', [$c, 'investmentPlans'])->name('investment-plans');   // choose a plan BY NAME when linking it to a programme
     Route::get('/support', [$c, 'supportRequests'])->name('support');
     Route::post('/support/{id}/reply', [$c, 'replySupport'])->whereNumber('id')->middleware('throttle:60,1')->name('support.reply');
     Route::post('/notify', [$c, 'notify'])->middleware('throttle:10,1')->name('notify');

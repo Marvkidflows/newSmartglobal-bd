@@ -129,7 +129,7 @@ exit
 
 1. Create (or choose) an **active** investment plan for each programme that takes investments, e.g. *Kids Future 2027* and *Business Benefits 2027*,
    with minimum **100** and maximum **6000** (as on the flyers). Profit, duration and other terms are Management's decision. Nothing is assumed here.
-2. Programmes admin → the programme → *Dates & information* → **Investment plan ID** → the plan's ID → Save.
+2. Programmes admin → the programme → *Dates & information* → **Investment plan** → choose the plan by name from the list (only Active plans appear) → Save.
 3. An approved participant's dashboard then shows **Invest**: the $100 – $6,000 range, the plan, and the steps *Create investor account → Complete KYC →
    Go to the plan* (`/investor/investments/plans?plan=<id>`, which opens the existing invest flow). Until a plan is linked, the steps show "Plan link coming soon".
    No money passes through the programme account: deposits, wallet and transactions are the existing investor ones, after KYC.

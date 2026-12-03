@@ -203,6 +203,22 @@ class ProgrammeStaffController extends Controller
         return response()->json(['setting' => $s]);
     }
 
+    /**
+     * Active investment plans (created by Management in Admin -> Plans), so a Registration Lead can link one to a programme BY NAME instead of
+     * typing an ID. Read-only: names and amount limits only. Also returns the plan each programme is currently linked to.
+     */
+    public function investmentPlans()
+    {
+        $this->can('programme.manage-settings');
+        $plans = \App\Models\InvestmentPlan::where('status', 'active')->orderBy('name')->get(['id', 'name', 'min_amount', 'max_amount'])
+            ->map(fn ($p) => ['id' => $p->id, 'name' => $p->name, 'min_amount' => $p->min_amount, 'max_amount' => $p->max_amount])->values();
+        $linked = [];
+        foreach (\App\Models\Programme\ProgrammeSetting::all() as $st) {
+            $linked[$st->programme_key] = is_array($st->features) ? ($st->features['investment_plan_id'] ?? null) : null;
+        }
+        return response()->json(['plans' => $plans, 'linked' => $linked]);
+    }
+
     /** Participants' needs calendar for a programme (read-only for staff; no amounts exist in it). */
     public function needs(Request $r)
     {

@@ -50,6 +50,24 @@ class ProgrammeInvestmentPathTest extends ProgrammeTestCase
         $this->assertNull($this->asParticipant($e)->getJson($this->url($e))->json('programme.investment.plan'), 'an inactive plan is never offered');
     }
 
+    public function test_a_lead_picks_the_plan_by_name_from_the_active_plans_management_created(): void
+    {
+        $kids = InvestmentPlan::create(['name' => 'Kids Future 2027', 'min_amount' => 100, 'max_amount' => 6000, 'status' => 'active']);
+        InvestmentPlan::create(['name' => 'Old plan', 'min_amount' => 50, 'max_amount' => 500, 'status' => 'inactive']);
+
+        $r = $this->asStaff($this->lead)->getJson('/api/programmes/staff/investment-plans')->assertOk();
+        $this->assertSame(['Kids Future 2027'], collect($r->json('plans'))->pluck('name')->all(), 'only ACTIVE plans are offered');
+        $this->assertSame($kids->id, $r->json('plans.0.id'));
+        $this->assertNull($r->json('linked.kids_future'));
+
+        $this->asStaff($this->lead)->putJson('/api/programmes/staff/settings/kids_future', ['features' => ['investment_plan_id' => $kids->id]])->assertOk();
+        $this->assertSame($kids->id, $this->asStaff($this->lead)->getJson('/api/programmes/staff/investment-plans')->json('linked.kids_future'));
+
+        // Officers cannot change programme settings (Team Lead and Management only), so they cannot list plans here either.
+        $this->app['auth']->forgetGuards();
+        $this->asStaff($this->member)->getJson('/api/programmes/staff/investment-plans')->assertStatus(403);
+    }
+
     public function test_the_2027_kids_flyer_benefits_replace_the_old_ones_without_losing_history(): void
     {
         // Simulate a database seeded from the November flyer, then re-seed from the 2027 catalog.
