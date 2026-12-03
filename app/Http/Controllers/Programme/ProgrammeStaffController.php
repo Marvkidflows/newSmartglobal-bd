@@ -187,10 +187,32 @@ class ProgrammeStaffController extends Controller
         $this->can('programme.manage-settings');
         abort_unless(ProgrammeCatalog::exists($key), 404);
         $d = $r->validate(['registration_opens_at' => 'nullable|date', 'registration_closes_at' => 'nullable|date|after_or_equal:registration_opens_at', 'overview' => 'nullable|string|max:5000',
-            'support_contact' => 'nullable|string|max:1000', 'features' => 'nullable|array']);
-        $s = $this->svc->setting($key); $s->fill($d)->forceFill(['updated_by' => $r->user()->id])->save();
+            'support_contact' => 'nullable|string|max:1000', 'features' => 'nullable|array',
+            'features.investment_plan_id' => 'nullable|integer|exists:investment_plans,id',   // the EXISTING plan participants invest in (via an investor account)
+            'features.daily_tasks' => 'nullable|array', 'features.daily_tasks.enabled' => 'sometimes|boolean',
+            'features.daily_tasks.slots' => 'sometimes|array|min:1|max:8', 'features.daily_tasks.slots.*' => ['string', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
+            'features.daily_tasks.title' => 'sometimes|nullable|string|max:120', 'features.daily_tasks.description' => 'sometimes|nullable|string|max:2000']);
+        $s = $this->svc->setting($key);
+        if (array_key_exists('features', $d)) {   // merge, so saving one feature never erases another (e.g. the investment plan link)
+            $d['features'] = array_replace_recursive((array) ($s->features ?? []), (array) $d['features']);
+            if (isset($d['features']['daily_tasks']['slots'])) { $d['features']['daily_tasks']['slots'] = array_values((array) $r->input('features.daily_tasks.slots')); }
+        }
+        $s->fill($d)->forceFill(['updated_by' => $r->user()->id])->save();
         $this->svc->audit($r->user(), 'settings.update', $key, 'settings', $s->id, array_keys($d));
         return response()->json(['setting' => $s]);
+    }
+
+    /** Participants' needs calendar for a programme (read-only for staff; no amounts exist in it). */
+    public function needs(Request $r)
+    {
+        $this->can('programme.view');
+        $r->validate(['programme_key' => $this->keyRule(), 'from' => 'nullable|date', 'to' => 'nullable|date']);
+        $q = \App\Models\Programme\ProgrammeNeed::with('enrolment:id,reference,programme_key,participant_id', 'enrolment.participant:id,full_name')
+            ->whereHas('enrolment', fn ($e) => $e->where('programme_key', $r->string('programme_key')))->orderBy('needed_on');
+        if ($r->filled('from')) $q->where('needed_on', '>=', $r->date('from')->toDateString());
+        if ($r->filled('to')) $q->where('needed_on', '<=', $r->date('to')->toDateString());
+        return response()->json(['needs' => $q->limit(500)->get()->map(fn ($n) => ['id' => $n->id, 'title' => $n->title, 'needed_on' => $n->needed_on?->toDateString(), 'note' => $n->note,
+            'reference' => $n->enrolment?->reference, 'participant' => $n->enrolment?->participant?->full_name])]);
     }
 
     public function supportRequests(Request $r)

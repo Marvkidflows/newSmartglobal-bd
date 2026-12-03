@@ -72,6 +72,14 @@ class StaffFormApplicationController extends Controller
         return response()->json(['data' => $this->apps->staffView($s, $request->user())]);
     }
 
+    public function verifyInvestor(Request $request, RegistrationFormSubmission $application): JsonResponse
+    {
+        $request->validate(['decision' => 'required|string|in:verified,not_verified', 'user_id' => 'nullable|integer', 'note' => 'nullable|string|max:2000']);
+        $this->apps->verifyInvestor($application, $request->user(), (string) $request->input('decision'), $request->integer('user_id') ?: null, $request->input('note'));
+
+        return response()->json(['data' => $this->apps->staffView($application->fresh(), $request->user())]);
+    }
+
     public function note(Request $request, RegistrationFormSubmission $application): JsonResponse
     {
         $request->validate(['note' => 'required|string|max:4000']);

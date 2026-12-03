@@ -99,17 +99,22 @@ class FormStorageAndSeedTest extends FormsTestCase
         $this->assertSame(0, RegistrationForm::where('status', '!=', 'draft')->count());
         $this->assertSame(5, RegistrationForm::whereNotNull('flyer_media_id')->count());
         $this->assertSame(5, RegistrationForm::where('category', 'programme')->whereNotNull('window_start_date')->count());
-        // Management defaults: Africa/Lagos, opens 1 Dec 00:00 WAT, closes 16 Dec 00:00 WAT (15 Dec inclusive) — stored as UTC instants.
+        // Management defaults: Africa/Lagos, opens 1 Dec 00:00 WAT, stored as UTC instants. Closes 16 Dec 00:00 WAT (15 Dec inclusive) — except
+        // Kids Future and Business Benefits, whose 2027 flyers (3 Dec 2026) say 1 – 10 Dec: closes 11 Dec 00:00 WAT.
         $kids0 = RegistrationForm::where('slug', 'ssi-kids-future-project')->firstOrFail();
         $this->assertSame('Africa/Lagos', $kids0->timezone);
         $this->assertSame('2026-11-30 23:00:00', $kids0->opens_at->utc()->format('Y-m-d H:i:s'));
-        $this->assertSame('2026-12-15 23:00:00', $kids0->closes_at->utc()->format('Y-m-d H:i:s'));
+        $this->assertSame('2026-12-10 23:00:00', $kids0->closes_at->utc()->format('Y-m-d H:i:s'));
+        $edu0 = RegistrationForm::where('slug', 'ssi-education-scholarship-project')->firstOrFail();
+        $this->assertSame('2026-12-15 23:00:00', $edu0->closes_at->utc()->format('Y-m-d H:i:s'));
         $this->assertSame(0, RegistrationForm::where('category', 'recruitment')->whereNotNull('opens_at')->count());
         $this->assertTrue(RegistrationForm::where('slug', 'ssi-family-benefits-project')->value('visibility_public'));
-        $this->assertSame(0, RegistrationForm::where('category', 'programme')->withCount('fields')->get()->sum('fields_count'), 'no programme questions may be invented');
+        // Programme forms now carry PROPOSED questions for Registration Team review (Dec 2026 directive) — still drafts, still blocked by readiness.
+        $this->assertSame(5, RegistrationForm::where('category', 'programme')->has('fields')->count());
+        $this->assertSame(0, RegistrationForm::whereNotNull('review_criteria')->count(), 'review criteria are the Registration Team\'s decision');
 
         $kids = RegistrationForm::where('slug', 'ssi-kids-future-project')->firstOrFail();
-        $this->assertSame('3f4a2ae07b677086', substr($kids->flyer->sha256, 0, 16));
+        $this->assertSame('c061acc064adbd37', substr($kids->flyer->sha256, 0, 16));
 
         $this->getJson('/api/public/registration-forms')->assertOk()->assertJsonMissing(['slug' => 'ssi-kids-future-project']);
     }

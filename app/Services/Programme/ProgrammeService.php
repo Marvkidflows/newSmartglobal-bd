@@ -157,4 +157,66 @@ class ProgrammeService
         $c = ProgrammeCatalog::get($key);
         return ProgrammeSetting::firstOrCreate(['programme_key' => $key], ['title' => $c['title'], 'programme_label' => $c['label']]);
     }
+
+    /**
+     * Where a programme participant invests (2027 flyers: $100 – $6,000). PRESENTATION ONLY — no money, wallet or ledger is touched here.
+     * Investing always happens through an SSI investor account (sign-up + KYC) and the EXISTING investment plan / deposit flow; this returns the
+     * flyer range and, once Management links one in the programme settings (features.investment_plan_id), that plan's own limits.
+     */
+    public function investment(string $key): ?array
+    {
+        $c = \App\Support\Programmes\ProgrammeCatalog::get($key);
+        $range = $c['investment'] ?? null;
+        $planId = (int) (($this->setting($key)->features ?? [])['investment_plan_id'] ?? 0);
+        $plan = $planId ? \App\Models\InvestmentPlan::where('id', $planId)->where('status', 'active')->first(['id', 'name', 'min_amount', 'max_amount']) : null;
+        if (! $range && ! $plan) {
+            return null;
+        }
+
+        return [
+            'flyer_range' => $range,
+            'plan' => $plan ? ['id' => $plan->id, 'name' => $plan->name, 'min_amount' => (float) $plan->min_amount, 'max_amount' => $plan->max_amount !== null ? (float) $plan->max_amount : null] : null,
+            'requires' => ['investor_account', 'kyc'],
+            'note' => 'Investing is done through an SSI investor account after KYC, using the existing plans and deposits. Your programme account cannot hold money.',
+        ];
+    }
+
+    /** Default daily-task slots (2027 flyers: "tasks 4 times daily"), Africa/Lagos wall-clock times. Management may change them per programme. */
+    public const DAILY_SLOTS = ['06:00', '12:00', '16:00', '20:00'];
+
+    /**
+     * Create one day's daily tasks for a programme and assign them to every approved enrolment. Configured per programme in
+     * programme_settings.features.daily_tasks = {enabled, slots[], title, description}. Idempotent: a slot that already has its task for that
+     * date is skipped, and assignments use firstOrCreate. Task wording comes from the settings, never from code.
+     * @return array{created:int, assigned:int}
+     */
+    public function createDailyTasks(string $key, \Carbon\CarbonInterface $date): array
+    {
+        $cfg = (array) (($this->setting($key)->features ?? [])['daily_tasks'] ?? []);
+        if (empty($cfg['enabled'])) {
+            return ['created' => 0, 'assigned' => 0];
+        }
+        $tz = 'Africa/Lagos';
+        $slots = array_values(array_filter((array) ($cfg['slots'] ?? self::DAILY_SLOTS), fn ($t) => is_string($t) && preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $t)));
+        $title = trim((string) ($cfg['title'] ?? '')) ?: 'Daily task';
+        $day = \Carbon\Carbon::parse($date->format('Y-m-d'), $tz);
+        $enrolments = ProgrammeEnrolment::where('programme_key', $key)->where('status', 'approved')->pluck('id');
+        $created = 0; $assigned = 0;
+
+        foreach ($slots as $n => $slot) {
+            $due = $day->copy()->setTimeFromTimeString($slot)->utc();
+            $task = ProgrammeTask::firstOrCreate(
+                ['programme_key' => $key, 'category' => 'daily', 'due_at' => $due],
+                ['title' => sprintf('%s %d of %d — %s', $title, $n + 1, count($slots), $day->copy()->setTimeFromTimeString($slot)->format('D j M, g:i A')),
+                 'description' => $cfg['description'] ?? null, 'status' => 'published', 'requires_review' => false]
+            );
+            if ($task->wasRecentlyCreated) { $created++; }
+            foreach ($enrolments as $eid) {
+                $a = ProgrammeTaskAssignment::firstOrCreate(['task_id' => $task->id, 'enrolment_id' => $eid], ['status' => 'assigned']);
+                if ($a->wasRecentlyCreated) { $assigned++; }
+            }
+        }
+
+        return ['created' => $created, 'assigned' => $assigned];
+    }
 }

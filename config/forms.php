@@ -11,6 +11,31 @@ return [
     // Default timezone for new forms (IANA name). Each form stores its own; the Registration Team can change it per form.
     'default_timezone' => env('FORMS_DEFAULT_TIMEZONE', 'Africa/Lagos'),
 
+    // ── Investor-dashboard applications that require a RANK (2027 flyers: "Open to only ranked investors") ─────────────────────────────────
+    // Management (3 Dec 2026): these programmes are open to the PUBLIC and to RANKED investors. An investor applying from the Investor Dashboard
+    // must currently hold a rank (users.investor_rank_id); members of the public apply on the public page and complete sign-up + KYC to invest.
+    'ranked_investor_forms' => ['ssi-kids-future-project', 'ssi-business-benefits-project'],
+
+    // ── Registration Team review (Management directive, Dec 2026 — "a mandatory step") ─────────────────────────────────────────────────────
+    // For these forms the Registration Team (not Management) must confirm every item below when it submits the form for approval, and
+    // Management can publish only after that review — never straight from draft. Management keeps final publishing authority.
+    'team_review' => [
+        'required_for' => [
+            'ssi-public-profile-recruitment', 'ssi-kids-future-project', 'ssi-family-benefits-project', 'ssi-business-benefits-project',
+            'ssi-education-scholarship-project', 'ssi-healthcare-support-project',
+        ],
+        'reviewer_roles' => ['registration_member', 'registration_lead'],
+        'items' => [
+            'required_information' => 'The questions ask for exactly the applicant information we need (nothing unnecessary, nothing missing).',
+            'eligibility'          => 'The "Who can apply" text states the eligibility Management approved.',
+            'documents'            => 'Required supporting documents are decided (upload questions added, or none needed at this stage).',
+            'review_criteria'      => 'The review criteria are written and are what the team will apply.',
+            'department'           => 'The responsible department is correct and has agreed to review these applications.',
+            'assignment'           => 'Assignment rules are agreed (who picks up new applications; written in the review criteria).',
+            'workflow'             => 'The approval, rejection and request-for-information workflow is understood (Management makes final approvals).',
+        ],
+    ],
+
     'abilities' => [
         'view_forms'              => ['registration_member', 'registration_lead', 'admin'],
         'edit_forms'              => ['registration_member', 'registration_lead', 'admin'],   // create, duplicate, edit drafts / unpublished forms, upload flyers
@@ -56,7 +81,7 @@ return [
     // ── Limits ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
     'limits' => [
         'max_fields'        => 60,
-        'max_options'       => 100,
+        'max_options'       => 250,   // room for a full country list
         'text_max'          => 255,
         'textarea_max'      => 5000,
         'message_max'       => 4000,      // staff notes, information requests, applicant replies

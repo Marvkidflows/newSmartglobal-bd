@@ -40,6 +40,9 @@ Route::prefix('programme-portal')->name('programme-portal.')->group(function () 
             Route::get('/activity', [ProgrammePortalController::class, 'activity'])->name('activity');
             Route::get('/support', [ProgrammePortalController::class, 'support'])->name('support');
             Route::post('/support', [ProgrammePortalController::class, 'createSupport'])->middleware('throttle:10,1')->name('support.create');
+            Route::get('/needs', [ProgrammePortalController::class, 'needs'])->name('needs');
+            Route::post('/needs', [ProgrammePortalController::class, 'storeNeed'])->middleware('throttle:30,1')->name('needs.store');
+            Route::delete('/needs/{need}', [ProgrammePortalController::class, 'deleteNeed'])->whereNumber('need')->middleware('throttle:30,1')->name('needs.delete');
             Route::get('/profile', [ProgrammePortalController::class, 'profile'])->name('profile');
             Route::put('/profile', [ProgrammePortalController::class, 'updateProfile'])->middleware('throttle:20,1')->name('profile.update');
         });
@@ -53,6 +56,7 @@ Route::middleware(['auth:sanctum', 'staff.active', 'registration.team'])->prefix
     Route::get('/enrolments', [$c, 'enrolments'])->name('enrolments');
     Route::get('/enrolments/{id}', [$c, 'showEnrolment'])->whereNumber('id')->name('enrolments.show');
     Route::get('/tasks', [$c, 'tasks'])->name('tasks');
+    Route::get('/needs', [$c, 'needs'])->name('needs');
     Route::post('/tasks', [$c, 'storeTask'])->middleware('throttle:60,1')->name('tasks.store');
     Route::put('/tasks/{id}', [$c, 'updateTask'])->whereNumber('id')->middleware('throttle:60,1')->name('tasks.update');
     Route::post('/tasks/{id}/assign', [$c, 'assignTask'])->whereNumber('id')->middleware('throttle:30,1')->name('tasks.assign');

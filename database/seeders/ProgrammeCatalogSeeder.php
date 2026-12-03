@@ -19,11 +19,15 @@ class ProgrammeCatalogSeeder extends Seeder
         foreach (ProgrammeCatalog::all() as $key => $c) {
             ProgrammeSetting::firstOrCreate(['programme_key' => $key], [
                 'title' => $c['title'], 'programme_label' => $c['label'],
-                'registration_opens_at' => '2026-12-01 00:00:00', 'registration_closes_at' => '2026-12-15 23:59:59',
+                'registration_opens_at' => '2026-12-01 00:00:00', 'registration_closes_at' => $c['closes'] ?? '2026-12-15 23:59:59',
             ]);
             foreach ($c['benefits'] as $bk => $title) {
                 ProgrammeBenefit::firstOrCreate(['programme_key' => $key, 'benefit_key' => $bk], ['title' => $title, 'advertised_on_flyer' => true, 'rules_active' => false]);
             }
+            // A newer flyer no longer advertises a benefit: keep the row (history, any decisions) but stop advertising it.
+            ProgrammeBenefit::where('programme_key', $key)->whereNotIn('benefit_key', array_keys($c['benefits']))->update(['advertised_on_flyer' => false]);
+            // Default wording replaced by the 2027 Kids flyer — only if staff never changed it.
+            ProgrammeBenefit::where('programme_key', $key)->where('benefit_key', 'and_more')->where('title', 'And More…')->update(['title' => $c['benefits']['and_more'] ?? 'And More…']);
         }
     }
 }

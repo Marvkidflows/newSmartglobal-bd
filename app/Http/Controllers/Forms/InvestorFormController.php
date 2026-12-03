@@ -32,25 +32,43 @@ class InvestorFormController extends Controller
         return RegistrationFormSubmission::where('reference', strtoupper($reference))->where('user_id', $request->user()->id)->where('channel', 'investor')->firstOrFail();
     }
 
-    public function index(): JsonResponse
+    /** Forms listed in config forms.ranked_investor_forms need a ranked investor on this channel. */
+    private function rankRequired(RegistrationForm $form): bool
+    {
+        return in_array($form->slug, (array) config('forms.ranked_investor_forms', []), true);
+    }
+
+    private function eligibility(RegistrationForm $form, $user): array
+    {
+        if (! $this->rankRequired($form)) { return ['investor_eligible' => true, 'requires_rank' => false]; }
+        $ok = $user && $user->investor_rank_id !== null;
+        return ['investor_eligible' => $ok, 'requires_rank' => true,
+            'ineligible_reason' => $ok ? null : 'This programme is for ranked SSI investors, and your account does not hold a rank yet.'];
+    }
+
+    public function index(Request $request): JsonResponse
     {
         $states = config('forms.list_closed') ? ['open', 'opens_soon', 'closed'] : ['open', 'opens_soon'];
 
         $forms = RegistrationForm::where('status', 'published')->where('enabled', true)->where('visibility_investor', true)->with(['flyer', 'banner'])->get()
             ->filter(fn (RegistrationForm $f) => in_array($f->availability(), $states, true))
-            ->map(fn (RegistrationForm $f) => FormPresenter::publicForm($f, false))->values()->all();
+            ->map(fn (RegistrationForm $f) => FormPresenter::publicForm($f, false) + $this->eligibility($f, $request->user()))->values()->all();
 
         return response()->json(['data' => $forms]);
     }
 
-    public function show(string $slug): JsonResponse
+    public function show(Request $request, string $slug): JsonResponse
     {
-        return response()->json(['data' => FormPresenter::publicForm($this->find($slug))]);
+        $form = $this->find($slug);
+        return response()->json(['data' => FormPresenter::publicForm($form) + $this->eligibility($form, $request->user())]);
     }
 
     public function submit(Request $request, string $slug): JsonResponse
     {
         $form = $this->find($slug);
+
+        $elig = $this->eligibility($form, $request->user());
+        if (! $elig['investor_eligible']) { return response()->json(['message' => $elig['ineligible_reason'], 'code' => 'rank_required'], 403); }
 
         $availability = $form->availability();
         if ($availability === 'closed')     { return response()->json(['message' => 'This form has closed and is no longer accepting applications.', 'code' => 'closed'], 422); }

@@ -123,12 +123,40 @@ class ProgrammePortalController extends Controller
     {
         $e = $r->attributes->get('enrolment');
         $mine = ProgrammeBenefitDecision::where('enrolment_id', $e->id)->get()->keyBy('benefit_id');
-        $rows = ProgrammeBenefit::where('programme_key', $e->programme_key)->orderBy('id')->get()->map(function ($b) use ($mine) {
+        $rows = ProgrammeBenefit::where('programme_key', $e->programme_key)->where(fn ($q) => $q->where('advertised_on_flyer', true)->orWhere('rules_active', true))
+            ->orderBy('id')->get()->map(function ($b) use ($mine) {
             $d = $b->rules_active ? $mine->get($b->id) : null;
             return ['id' => $b->id, 'key' => $b->benefit_key, 'title' => $b->title, 'information' => $b->information, 'rules_active' => (bool) $b->rules_active,
                 'state' => $d?->state ?? 'advertised'];   // never a staff note
         });
         return response()->json(['benefits' => $rows, 'note' => 'Benefits are programme information. Listing a benefit is not a promise of an award; eligibility and approval are decided by authorised SSI staff.']);
+    }
+
+    // ── needs calendar (2027 programmes: "plan your needs & share on calendar") ───────────────────────────────────────────────────────
+    // Only a description and a date — no amounts or projected gains. Visible to the participant and to programme staff.
+    public function needs(Request $r)
+    {
+        $e = $r->attributes->get('enrolment');
+        return response()->json(['needs' => \App\Models\Programme\ProgrammeNeed::where('enrolment_id', $e->id)->orderBy('needed_on')->get(['id', 'title', 'needed_on', 'note'])]);
+    }
+
+    public function storeNeed(Request $r)
+    {
+        $e = $r->attributes->get('enrolment');
+        $d = $r->validate(['title' => 'required|string|max:160', 'needed_on' => 'required|date|after_or_equal:today', 'note' => 'nullable|string|max:1000']);
+        abort_if(\App\Models\Programme\ProgrammeNeed::where('enrolment_id', $e->id)->count() >= 100, 422, 'You can keep up to 100 needs on your calendar.');
+        $n = \App\Models\Programme\ProgrammeNeed::create(['enrolment_id' => $e->id, 'title' => strip_tags($d['title']), 'needed_on' => $d['needed_on'], 'note' => isset($d['note']) ? strip_tags($d['note']) : null]);
+        $this->svc->log($e, 'need_added', 'Need added: ' . $n->title);
+        return response()->json(['need' => $n->only(['id', 'title', 'needed_on', 'note'])], 201);
+    }
+
+    public function deleteNeed(Request $r)
+    {
+        $e = $r->attributes->get('enrolment');
+        $n = \App\Models\Programme\ProgrammeNeed::where('enrolment_id', $e->id)->findOrFail((int) $r->route('need'));   // by NAME (the route also carries {reference})
+        $n->delete();
+        $this->svc->log($e, 'need_removed', 'Need removed: ' . $n->title);
+        return response()->json(['success' => true]);
     }
 
     // ── notifications / activity / support / profile ───────────────────────────────────────────────────────────────────────────────────
@@ -195,6 +223,7 @@ class ProgrammePortalController extends Controller
     {
         $c = ProgrammeCatalog::get($key); $s = $this->svc->setting($key);
         return ['key' => $key, 'title' => $s->title ?: $c['title'], 'label' => $s->programme_label ?: $c['label'], 'flyer' => $c['flyer'], 'overview' => $s->overview,
-            'registration_opens_at' => $s->registration_opens_at, 'registration_closes_at' => $s->registration_closes_at, 'features' => $s->features ?? (object) [], 'support_contact' => $s->support_contact];
+            'registration_opens_at' => $s->registration_opens_at, 'registration_closes_at' => $s->registration_closes_at, 'features' => $s->features ?? (object) [], 'support_contact' => $s->support_contact,
+            'investment' => $this->svc->investment($key)];
     }
 }

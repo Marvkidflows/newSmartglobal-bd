@@ -19,6 +19,7 @@ final class FormPresenter
             'slug' => $form->slug, 'title' => $form->title, 'description' => $form->description,
             'category' => $form->category, 'category_label' => config('forms.categories.' . $form->category, $form->category),
             'programme_name' => $form->programme_name, 'instructions' => $form->instructions,
+            'who_can_apply' => $form->eligibility_notes,   // the editor's "Eligibility" text, shown publicly as "Who can apply"
             'flyer' => $media($form->flyer), 'banner' => $media($form->banner),
             'opens_at' => optional($form->opens_at)->toIso8601String(), 'closes_at' => optional($form->closes_at)->toIso8601String(),
             'timezone' => $form->timezone, 'availability' => $form->availability(),

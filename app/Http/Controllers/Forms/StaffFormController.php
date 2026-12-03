@@ -22,6 +22,7 @@ class StaffFormController extends Controller
     {
         return FormPresenter::staffForm($form, [
             'readiness' => $this->forms->readiness($form),
+            'team_review' => $this->forms->teamReviewSummary($form),
             'public_path' => '/apply/' . $form->slug,
             'permissions' => FormPermissions::summary($request->user()),
             'application_counts' => $form->submissions()->selectRaw('status, count(*) as c')->groupBy('status')->pluck('c', 'status')->all(),
@@ -135,7 +136,9 @@ class StaffFormController extends Controller
     {
         FormPermissions::authorize($request->user(), 'view_forms');
 
-        return response()->json(['data' => $this->detail($request, $this->forms->submitForApproval($form, $request->user()))]);
+        $request->validate(['review' => 'nullable|array', 'review.confirmations' => 'nullable|array', 'review.notes' => 'nullable|string|max:2000']);
+
+        return response()->json(['data' => $this->detail($request, $this->forms->submitForApproval($form, $request->user(), $request->input('review')))]);
     }
 
     public function publish(Request $request, RegistrationForm $form): JsonResponse

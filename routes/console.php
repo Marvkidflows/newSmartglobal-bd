@@ -45,3 +45,7 @@ Artisan::command('inspire', function () {
 // rejects or changes a balance, writes an audit event only when eligibility/flags changed, and skips rows decided in the meantime. The one-off backfill of
 // historic referrals stays a manual administrator action (`php artisan referrals:scan`).
 \Illuminate\Support\Facades\Schedule::command('referrals:scan --no-backfill')->hourlyAt(17)->withoutOverlapping(30)->onOneServer();
+
+// 2027 programmes: "tasks 4 times daily". Creates each day's daily tasks for programmes that enable them (programme settings) and assigns them
+// to approved participants. Idempotent; does nothing for programmes without daily tasks enabled.
+\Illuminate\Support\Facades\Schedule::command('programme:daily-tasks')->dailyAt('00:05')->timezone('Africa/Lagos')->withoutOverlapping();

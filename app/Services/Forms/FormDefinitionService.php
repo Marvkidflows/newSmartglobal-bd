@@ -207,16 +207,17 @@ class FormDefinitionService
         return ['problems' => array_values(array_unique($problems)), 'warnings' => $warnings];
     }
 
-    public function submitForApproval(RegistrationForm $form, User $actor): RegistrationForm
+    public function submitForApproval(RegistrationForm $form, User $actor, ?array $review = null): RegistrationForm
     {
         FormPermissions::authorize($actor, 'submit_for_approval');
         if (! in_array($form->status, ['draft', 'unpublished'], true)) {
             abort(409, 'Only a draft or unpublished form can be submitted for approval.');
         }
         $this->assertReady($form);
+        $meta = $this->requiresTeamReview($form) ? ['team_review' => $this->validatedTeamReview($actor, $review)] : [];
 
         $form->update(['status' => 'pending_approval', 'submitted_for_approval_at' => now(), 'submitted_for_approval_by' => $actor->id, 'approval_note' => null, 'updated_by' => $actor->id]);
-        $this->audit($form, 'submitted_for_approval', $actor);
+        $this->audit($form, 'submitted_for_approval', $actor, null, $meta);
         $this->notifier->formAwaitingApproval($form);
 
         return $form->fresh(['fields', 'flyer', 'banner']);
@@ -233,11 +234,17 @@ class FormDefinitionService
                 abort(403, 'You cannot approve a form you submitted yourself.');
             }
         } elseif (in_array($form->status, ['draft', 'unpublished'], true) && $actor->role === 'admin') {
+            if ($this->requiresTeamReview($form)) {
+                abort(409, 'This form must be reviewed and submitted for approval by the Registration Team before Management can publish it.');
+            }
             $direct = true;
         } else {
             abort(409, 'This form is not waiting for approval.');
         }
         $this->assertReady($form);
+        if ($this->requiresTeamReview($form) && $this->teamReview($form) === null) {
+            abort(409, 'No Registration Team review is recorded for this submission. Return it to the Registration Team to complete the review.');
+        }
 
         return DB::transaction(function () use ($form, $actor, $note, $direct) {
             $version = $form->version + 1;
@@ -361,6 +368,45 @@ class FormDefinitionService
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    // ── Registration Team review (config forms.team_review) ──────────────────────────────────────────────────────────────────────────────
+    public function requiresTeamReview(RegistrationForm $form): bool
+    {
+        return in_array($form->slug, (array) config('forms.team_review.required_for', []), true);
+    }
+
+    /** The review recorded with the CURRENT approval request (null when none, or when the form is not awaiting/through approval). */
+    public function teamReview(RegistrationForm $form): ?array
+    {
+        if (! in_array($form->status, ['pending_approval', 'published'], true)) {
+            return null;
+        }
+        $e = RegistrationFormEvent::where('form_id', $form->id)->where('type', 'submitted_for_approval')->latest('id')->first();
+        $r = $e?->meta['team_review'] ?? null;
+        return $r ? $r + ['by' => $e->actor_name, 'role' => $e->actor_role, 'at' => optional($e->created_at)->toIso8601String()] : null;
+    }
+
+    /** Staff payload: what the review asks, and what was confirmed. */
+    public function teamReviewSummary(RegistrationForm $form): array
+    {
+        return ['required' => $this->requiresTeamReview($form), 'items' => (array) config('forms.team_review.items', []), 'recorded' => $this->teamReview($form)];
+    }
+
+    private function validatedTeamReview(User $actor, ?array $review): array
+    {
+        if (! in_array($actor->role, (array) config('forms.team_review.reviewer_roles', []), true)) {
+            abort(403, 'This form must be reviewed and submitted by the Registration Team. Management approves and publishes it afterwards.');
+        }
+        $items = array_keys((array) config('forms.team_review.items', []));
+        $confirmed = array_values(array_filter($items, fn ($k) => filter_var($review['confirmations'][$k] ?? false, FILTER_VALIDATE_BOOLEAN)));
+        $missing = array_values(array_diff($items, $confirmed));
+        if ($missing) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['review' => 'Confirm every Registration Team review item before submitting: ' . implode(', ', $missing) . '.']);
+        }
+        $notes = trim((string) ($review['notes'] ?? ''));
+
+        return ['confirmed' => $confirmed, 'notes' => $notes !== '' ? mb_substr($notes, 0, 2000) : null];
+    }
 
     public function audit(RegistrationForm $form, string $type, ?User $actor, ?string $reason = null, array $meta = []): void
     {

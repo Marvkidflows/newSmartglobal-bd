@@ -76,6 +76,7 @@ Route::middleware(['auth:sanctum', 'staff.active', 'registration.team'])->prefix
     Route::post('/form-applications/{application}/status',       [StaffFormApplicationController::class, 'status'])->whereNumber('application')->name('form-applications.status');
     Route::post('/form-applications/{application}/request-info', [StaffFormApplicationController::class, 'requestInfo'])->whereNumber('application')->name('form-applications.request-info');
     Route::post('/form-applications/{application}/notes',        [StaffFormApplicationController::class, 'note'])->whereNumber('application')->name('form-applications.note');
+    Route::post('/form-applications/{application}/investor-verification', [StaffFormApplicationController::class, 'verifyInvestor'])->whereNumber('application')->name('form-applications.investor-verification');
     Route::post('/form-applications/{application}/assign',       [StaffFormApplicationController::class, 'assign'])->whereNumber('application')->name('form-applications.assign');
     Route::post('/form-applications/{application}/files',        [StaffFormApplicationController::class, 'attachFile'])->whereNumber('application')->name('form-applications.attach-file');
     Route::get('/form-applications/{application}/files/{file}',  [StaffFormApplicationController::class, 'file'])->whereNumber(['application', 'file'])->name('form-applications.file');

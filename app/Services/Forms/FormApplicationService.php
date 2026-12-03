@@ -483,7 +483,77 @@ class FormApplicationService
             // Staff corrections: the as-submitted answers are preserved; every change is listed with reason and author.
             'original_answers' => $s->original_answers,
             'corrections' => app(ApplicationCorrectionService::class)->history($s),
+            // Existing SSI investor account(s) this applicant may be (Family Benefits etc. are open to the public AND investors).
+            // Read-only identification for authorised staff: nothing is linked, created or changed, and no balances are shown.
+            'investor_matches' => $this->investorMatches($s),
+            // What the applicant DECLARED (never treated as verified) and what staff have verified, if anything.
+            'investor_identification' => $this->investorIdentification($s),
         ];
+    }
+
+    /** Declared connection (from the applicant's own answers) + staff verification state. A declaration alone is never verified status. */
+    public function investorIdentification(RegistrationFormSubmission $s): array
+    {
+        $a = (array) $s->answers;
+        $declared = $a['ssi_relationship'] ?? (isset($a['is_investor']) ? ($a['is_investor'] === 'Yes' ? 'Existing SSI investor' : 'Not an SSI investor') : null);
+        $e = $s->events()->reorder()->whereIn('type', ['investor_verified', 'investor_not_verified'])->latest('id')->first();
+
+        return [
+            'declared' => $declared,
+            'declared_investor_email' => $a['investor_email'] ?? null,
+            'verification' => $e ? [
+                'state' => $e->type === 'investor_verified' ? 'verified' : 'not_verified',
+                'user_id' => $e->meta['user_id'] ?? null, 'by' => $e->actor_name, 'at' => optional($e->created_at)->toIso8601String(), 'note' => $e->note,
+            ] : ['state' => 'unverified'],
+        ];
+    }
+
+    /**
+     * Staff record the outcome of checking a declared investor connection. 'verified' must name one of the investor accounts that match this
+     * application (no arbitrary linking); 'not_verified' records that no account could be confirmed. Only an event is written: the investor
+     * account, the application's user_id and the applicant's answers are never changed, and no account is ever created.
+     */
+    public function verifyInvestor(RegistrationFormSubmission $s, User $actor, string $decision, ?int $userId, ?string $note): RegistrationFormSubmissionEvent
+    {
+        $this->authorizeAccess($s, $actor);
+        FormPermissions::authorize($actor, 'review_applications');
+        if (! in_array($decision, ['verified', 'not_verified'], true)) {
+            throw ValidationException::withMessages(['decision' => 'Choose verified or not verified.']);
+        }
+        $note = $this->cleanText($note);
+        $meta = [];
+        if ($decision === 'verified') {
+            $match = collect($this->investorMatches($s))->firstWhere('id', $userId);
+            if (! $match) {
+                throw ValidationException::withMessages(['user_id' => 'Choose one of the investor accounts that match this application.']);
+            }
+            $meta = ['user_id' => $match['id'], 'matched_on' => $match['matched_on']];
+        } elseif ($note === null) {
+            throw ValidationException::withMessages(['note' => 'Say why the connection could not be verified.']);
+        }
+        $s->update(['last_staff_activity_at' => now()]);
+
+        return $this->event($s, $decision === 'verified' ? 'investor_verified' : 'investor_not_verified', 'staff', 'staff', $actor->id, $actor->name ?? $actor->full_name, null, null, $note, $meta);
+    }
+
+    /** @return array<int,array> investor accounts matching the applicant's email, the investor email they gave, or the account they applied from */
+    public function investorMatches(RegistrationFormSubmission $s): array
+    {
+        $byEmail = [];
+        foreach (['applicant_email' => $s->applicant_email, 'investor_email' => $s->answers['investor_email'] ?? null] as $source => $email) {
+            $email = strtolower(trim((string) $email));
+            if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) { $byEmail[$email] ??= $source; }
+        }
+        $q = User::query()->where('role', 'investor')->where(function ($w) use ($byEmail, $s) {
+            $w->whereRaw('1 = 0');
+            if ($byEmail) { $w->orWhereIn(\Illuminate\Support\Facades\DB::raw('LOWER(email)'), array_keys($byEmail)); }
+            if ($s->user_id) { $w->orWhere('id', $s->user_id); }
+        });
+
+        return $q->limit(5)->get(['id', 'name', 'email', 'status', 'kyc_status'])->map(fn (User $u) => [
+            'id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'status' => $u->status, 'kyc_status' => $u->kyc_status,
+            'matched_on' => $s->user_id === $u->id ? 'submitted_from_investor_account' : ($byEmail[strtolower((string) $u->email)] ?? 'email'),
+        ])->values()->all();
     }
 
     /** @return array<int,string> statuses this viewer may move the application to (excluding "pending_information", which has its own action). */
