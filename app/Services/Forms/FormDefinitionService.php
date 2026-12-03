@@ -184,7 +184,7 @@ class FormDefinitionService
         foreach (['title' => 'title', 'purpose' => 'purpose', 'target_audience' => 'target audience', 'eligibility_notes' => 'eligibility notes (write "none stated" if Management set no rule)',
                   'responsible_department' => 'responsible department', 'review_criteria' => 'review criteria'] as $col => $label) {
             if (trim((string) $form->{$col}) === '') {
-                $problems[] = "The $label must be filled in for the approver.";
+                $problems[] = "The $label must be filled in before this form can be published.";
             }
         }
         if ($form->requirementConfig()['investor_rank_required'] && ! $form->visibility_investor) {
