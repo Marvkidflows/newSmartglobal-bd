@@ -71,12 +71,15 @@ class FormMediaTest extends FormsTestCase
         $this->asUser($this->member)->putJson("/api/registration/forms/{$f->id}", ['flyer_media_id' => null])->assertOk()->assertJsonPath('data.flyer', null);
     }
 
-    public function test_a_flyer_can_be_changed_on_a_live_form_by_a_lead_but_not_by_a_member(): void
+    public function test_a_flyer_can_be_changed_on_a_live_form_by_any_registration_officer_but_not_outside_the_team(): void
     {
         $m = RegistrationFormMedia::create(['name' => 'One', 'original_name' => '1.png', 'mime' => 'image/png', 'size_bytes' => 1, 'sha256' => str_repeat('a', 64), 'disk' => 'forms_media', 'path' => 'x/1.png', 'kind' => 'flyer']);
         $f = $this->publishedForm();
 
-        $this->asUser($this->member)->putJson("/api/registration/forms/{$f->id}", ['flyer_media_id' => $m->id])->assertStatus(403);
+        // Management decision (3 Dec 2026): every Registration Officer and Lead manages live forms; nobody outside the team can.
+        $this->asUser($this->financial)->putJson("/api/registration/forms/{$f->id}", ['flyer_media_id' => $m->id])->assertStatus(403);
+        $this->app['auth']->forgetGuards();
+        $this->asUser($this->member)->putJson("/api/registration/forms/{$f->id}", ['flyer_media_id' => $m->id])->assertOk();
         $this->asUser($this->lead)->putJson("/api/registration/forms/{$f->id}", ['flyer_media_id' => $m->id])->assertOk();
     }
 

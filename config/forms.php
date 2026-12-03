@@ -6,19 +6,18 @@
 
 return [
 
-    // ── Who may do what (roles from users.role). `admin` is Management. ────────────────────────────────────────────────────────────────
-    // 'publish' is resolved in App\Services\Forms\FormPermissions: ONLY Management (the existing admin role) approves/publishes. There is no setting that lets the Registration Team publish.
+    // ── Who may do what (roles from users.role). `admin` is Management and keeps every ability. ───────────────────────────────────────────
     // Default timezone for new forms (IANA name). Each form stores its own; the Registration Team can change it per form.
     'default_timezone' => env('FORMS_DEFAULT_TIMEZONE', 'Africa/Lagos'),
 
     // ── Investor-dashboard applications that require a RANK (2027 flyers: "Open to only ranked investors") ─────────────────────────────────
-    // Management (3 Dec 2026): these programmes are open to the PUBLIC and to RANKED investors. An investor applying from the Investor Dashboard
-    // must currently hold a rank (users.investor_rank_id); members of the public apply on the public page and complete sign-up + KYC to invest.
+    // FALLBACK only: each form now has its own "Ranked investors only" setting (configuration.investor_rank_required). A form listed here is
+    // treated as rank-required when its own setting has never been saved. An investor must hold a rank (users.investor_rank_id).
     'ranked_investor_forms' => ['ssi-kids-future-project', 'ssi-business-benefits-project'],
 
     // ── Registration Team review (Management directive, Dec 2026 — "a mandatory step") ─────────────────────────────────────────────────────
-    // For these forms the Registration Team (not Management) must confirm every item below when it submits the form for approval, and
-    // Management can publish only after that review — never straight from draft. Management keeps final publishing authority.
+    // For these forms the Registration Team confirms every item below before the form goes live — in the same step when the team publishes
+    // directly, or when it asks Management to approve. Management may publish without it as an audited override.
     'team_review' => [
         'required_for' => [
             'ssi-public-profile-recruitment', 'ssi-kids-future-project', 'ssi-family-benefits-project', 'ssi-business-benefits-project',
@@ -36,20 +35,42 @@ return [
         ],
     ],
 
+    // ── Who publishes — Management decision (3 Dec 2026, confirmed): EVERY active Registration Officer and Registration Lead publishes,
+    // unpublishes, closes / re-opens / extends application periods and edits live forms. Deliberately NOT configurable (no Lead-only switch):
+    // see App\Services\Forms\FormPermissions::PUBLISHER_ROLES. Management (admin) keeps full access, override and suspension.
     'abilities' => [
         'view_forms'              => ['registration_member', 'registration_lead', 'admin'],
         'edit_forms'              => ['registration_member', 'registration_lead', 'admin'],   // create, duplicate, edit drafts / unpublished forms, upload flyers
-        'submit_for_approval'     => ['registration_member', 'registration_lead', 'admin'],
-        'unpublish'               => ['registration_lead', 'admin'],
-        'toggle_enabled'          => ['registration_lead', 'admin'],
+        'submit_for_approval'     => ['registration_member', 'registration_lead', 'admin'],   // OPTIONAL now: ask Management to look before publishing
+        // publish / unpublish / toggle_enabled / edit_published_settings: every Registration Officer and Lead (+ Management), fixed in FormPermissions.
         'archive_forms'           => ['registration_lead', 'admin'],                          // reason required; Management (admin) is notified and can restore
         'restore_forms'           => ['admin'],                                               // Management only; a restored form returns UNPUBLISHED, never live
-        'edit_published_settings' => ['registration_lead', 'admin'],                          // dates, flyer, instructions, visibility of a LIVE form
+        'suspend_forms'           => ['admin'],                                               // Management override: take a form offline and lock it until Management lifts it
         'view_applications'       => ['registration_member', 'registration_lead', 'admin'],   // members see unassigned + their own; lead/admin see all
         'review_applications'     => ['registration_member', 'registration_lead', 'admin'],   // notes, request information, mark under review, claim
         'decide_applications'     => ['registration_lead', 'admin'],                          // approve, reject, close, reopen
         'assign_applications'     => ['registration_lead', 'admin'],                          // assign to someone else / unassign
         'export_applications'     => ['registration_lead', 'admin'],                          // CSV export (never includes internal notes or audit details)
+    ],
+
+    // ── Per-form configuration (registration_forms.configuration, edited by the Registration Team in the form editor) ────────────────
+    // Only the vocabulary lives here; the CONTENT of every requirement is written per form. Missing keys fall back to these defaults.
+    'configuration' => [
+        'text_keys' => [   // free text, per form (max 5000 characters each)
+            'not_eligible'           => ['label' => 'Who is NOT eligible', 'public' => true],
+            'required_information'   => ['label' => 'Required applicant information', 'public' => false],
+            'supporting_documents'   => ['label' => 'Supporting documents', 'public' => true],
+            'approval_requirements'  => ['label' => 'Approval requirements', 'public' => false],
+            'rejection_requirements' => ['label' => 'Rejection requirements', 'public' => false],
+            'correction_procedure'   => ['label' => 'Applicant correction procedure', 'public' => false],
+        ],
+        'assignment_rules' => ['manual' => 'Manual (staff claim or a lead assigns)', 'specific' => 'Always assign to one officer', 'round_robin' => 'Share evenly across the Registration Team'],
+        'defaults' => [
+            'public_listing' => true,   // show the card / flyer / requirements on the public website (separate from who may apply)
+            'assignment_rule' => 'manual', 'assign_to_user_id' => null, 'investor_rank_required' => false, 'minimum_rank_level' => null, 'scoring' => [],
+            'notifications' => ['notify_team_on_submission' => true, 'notify_assignee' => true],
+        ],
+        'max_scoring_criteria' => 20,
     ],
 
     // ── Vocabulary (labels shown in the UI come from the API) ──────────────────────────────────────────────────────────────────────

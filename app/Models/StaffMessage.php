@@ -10,7 +10,8 @@ class StaffMessage extends Model
 {
     use HasFactory;
 
-    protected $fillable = ['sender_id', 'subject', 'body', 'body_html'];
+    // channel: 'financial' (default — the original Admin <-> Financial channel) | 'registration' (Admin <-> Registration Team, Dec 2026).
+    protected $fillable = ['sender_id', 'subject', 'body', 'body_html', 'channel', 'conversation_id', 'recipient_scope', 'recipient_id', 'kind', 'context_type', 'context_id'];
 
     public function sender()
     {

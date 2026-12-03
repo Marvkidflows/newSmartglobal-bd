@@ -103,15 +103,20 @@ php artisan registration:forms-status
 Expected: six rows, all `draft`, `Applicants see` = `not listed (not published)`, `Team review` = `not recorded`, `Apps` = 0;
 all programme forms open `2026-12-01 00:00 (Africa/Lagos)`; **Kids Future and Business Benefits close `2026-12-11 00:00 (Africa/Lagos)`**
 (10 December included, per the 2027 flyers); Family, Education and Healthcare close `2026-12-16 00:00 (Africa/Lagos)` (15 December included);
-Kids, Family and Business show audience `public investor`; then a "blocking publication" list for each form, which always includes
-`Registration Team review and "Submit for approval" not done yet.` Healthcare additionally lists its missing eligibility.
+Family shows audience `public investor`; **Kids and Business show `investor` only** on a freshly seeded database (Dec 2026 refinement: shown publicly,
+applied for from the Investor Dashboard); then a "blocking publication" list for each form, which always includes
+`Not published yet: the Registration Team completes the review checklist and clicks "Publish".` Healthcare additionally lists its missing eligibility.
+If the forms were seeded BEFORE this release, nothing has to be changed: Kids and Business are ranked-only through the built-in default (their
+"Ranked SSI investors only" setting was never saved), so the status already shows audience `investor` — public applications are refused by the
+server — while `listed_publicly` stays `true` (cards and flyers remain on the website). Do NOT hide the cards.
 
 ### 5b. Programme dashboards: dates and benefits from the 2027 flyers — **Management approval required**
 
 ```bash
 php artisan db:seed --class=Database\\Seeders\\ProgrammeCatalogSeeder --force
 ```
-Expected: `INFO  Seeding database.` with no error. It creates any missing programme settings and benefits. On a database that already has them, it
+Expected: `INFO  Seeding database.` with no error. It also pre-configures the four daily tasks for Kids Future and Business Benefits (only if none are
+configured yet) and corrects untouched programme dates that were stored one hour late. It creates any missing programme settings and benefits. On a database that already has them, it
 stops advertising Kids "Back-to-School Support" (the row and any decisions are kept) and renames the untouched Kids "And More…" to "More
 Opportunities for a Brighter Future". It does **not** change existing programme dates: if the Kids or Business programme settings already exist,
 set their registration close to 10 Dec 2026 23:59 in Programmes admin → *Dates & information*.
@@ -129,26 +134,36 @@ exit
    Go to the plan* (`/investor/investments/plans?plan=<id>`, which opens the existing invest flow). Until a plan is linked, the steps show "Plan link coming soon".
    No money passes through the programme account: deposits, wallet and transactions are the existing investor ones, after KYC.
 
-## 6. In the dashboard (no shell)
+## 6. In the dashboard (no shell) — Registration Team publishes, Management oversees (Dec 2026 refinement)
 
-1. **Registration Team** (Registration → Forms → each form): adjust questions; fill *Who can apply* (Healthcare only after Management confirms), *Review criteria* (include the assignment rule) and *Responsible department*; add upload questions if documents are required; then **Registration Team review & submit** and tick all seven confirmations.
-2. **Management**: open the form, read the recorded review and notes, then **Approve & publish** (or *Return with reason*). Healthcare stays a draft until Management and the Registration Team confirm who qualifies, investor/family limits, documents and department.
-3. Re-run `registration:forms-status`: published forms show `Applicants see` = `open` (while inside the window).
-4. Submit one test application per published form from a phone; check the reference + access code arrive by email, the application appears in Registration → Applications, and `/application-status` opens with them.
+1. **Registration Team** (Registration → Forms → each form): adjust questions; fill *Who can apply*, *Responsible department*, *Review criteria* and the
+   **Requirements & criteria** section (who is not eligible, documents, scoring, assignment rule, notifications; "Ranked SSI investors only" for Kids
+   and Business); Save settings; then **Review & publish** → tick the seven confirmations → **Confirm review & publish**. The form is live at once.
+   (Optional: "Confirm review & ask Management first" sends it to Management instead.)
+2. **Management** is notified of every publication, can read the recorded review, and can **Suspend (Management)** any form (it goes offline and the
+   team cannot republish it until Management clicks **Lift suspension**). Management can also publish (recorded as an override if no team review).
+3. Healthcare is seeded on a **Management hold** (suspended draft): the team cannot publish it. Management lifts the hold in the form editor once eligibility, audience, documents and department are confirmed.
+4. Re-run `registration:forms-status`: published forms show `Applicants see` = `open` (while inside the window).
+5. Submit one test application per published public form from a phone; check the reference + access code arrive by email, the application appears in
+   Registration → Form applications, and `/application-status` opens with them. For Kids / Business, log in as a ranked test investor and apply from
+   Investor Dashboard → Programmes 2027.
 
-## Daily tasks (4 times daily) and needs calendar
+## Daily tasks (4 times daily) and needs calendar — automatic, no commands
 
 - Programmes admin → the programme → **Daily tasks & needs**: tick *Create daily tasks*. Keep or edit the times (default 06:00, 12:00, 16:00 and 20:00 Lagos), write the task title and what participants should do, then Save. The wording is Management's / the Registration Team's; none is assumed.
-- The **worker** service's scheduler runs `programme:daily-tasks` every day at 00:05 Lagos. To create today's tasks immediately (idempotent, safe to repeat):
-  `php artisan programme:daily-tasks`. Expected: one line per programme, e.g. `kids_future   2026-12-07: 4 task(s) created, N assignment(s) added`; programmes without daily tasks show `0 task(s) created`.
-- Participants (public applicants and investors alike, once approved) see **Daily Tasks** and **My Needs & Calendar** on the Kids Future and Business Benefits dashboards. Staff see the needs under the same admin tab.
+- From then on nothing has to be run by hand: tasks are created (a) the moment a participant is approved, (b) whenever an approved participant opens
+  their dashboard, and (c) every night at 00:05 Lagos by the scheduler, if a scheduler process is running. All three are idempotent: no duplicates.
+  Each participant gets one in-app "Today's tasks are ready" notification per day.
+- `php artisan programme:daily-tasks` still exists for developers (diagnostics only). Management never needs it.
+- Participants see **Daily Tasks** and **My Needs & Calendar** on the Kids Future and Business Benefits dashboards. Staff see the needs under the same admin tab.
 - Not built: any projected gain / "800%" table, calculator or field. The needs calendar holds descriptions and dates only.
 
 ## Ranked investors
 
 Investors apply from **Investor Dashboard → Programmes 2027**. For Kids Future and Business Benefits the server requires a rank
-(`users.investor_rank_id` set; **assumption: any rank counts**, change `config/forms.php` → `ranked_investor_forms` or the rule if Management
-sets a minimum). Unranked investors see "Ranked investors only". Members of the public apply on the public page with no login.
+(an ACTIVE rank: `investor_rank_id` set AND `rank_status = active` — suspended / revoked ranks do not qualify; optional per-form Minimum rank). The rule is a per-form setting ("Ranked SSI investors only" in the form's
+Requirements & criteria). Unranked investors see "Ranked investors only". Visitors see the Kids / Business cards, flyers and requirements on the public
+page with a **Log in to apply** button; Family Benefits and other public forms are applied for on the public page with no login.
 
 ## What remains unverified until you run it
 

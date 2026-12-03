@@ -1,7 +1,7 @@
 <?php
 // LOCATION: tests/Feature/Forms/PublicRegistrationGoLiveTest.php   (public registration go-live, Dec 2026)
 // The December window end to end, on the real seeded forms:
-//   seed (drafts + proposed questions) -> Registration Team confirms the mandatory review checklist and submits -> Management publishes
+//   seed (drafts + proposed questions) -> Registration Team confirms the mandatory review checklist and publishes (Management oversees)
 //   -> listed publicly with its flyer -> visitor applies -> reference + access code -> staff alerted and see it -> staff review -> applicant tracks.
 // Plus the programme rules: Family open to public AND investors (no login, no new account, staff can identify the investor), Healthcare held,
 // Kids privacy, the window boundaries in Africa/Lagos, and the read-only status report.
@@ -33,15 +33,14 @@ class PublicRegistrationGoLiveTest extends FormsTestCase
         return ['confirmations' => array_fill_keys(array_keys(config('forms.team_review.items')), true), 'notes' => $notes];
     }
 
-    /** Registration Team completes its part and submits; Management publishes. */
+    /** Registration Team completes its part (configuration + mandatory review checklist) and publishes directly (directive, Dec 2026). */
     private function goLive(RegistrationForm $form, array $extraSettings = []): void
     {
         $this->asUser($this->lead)->putJson("/api/registration/forms/{$form->id}", $extraSettings + [
             'review_criteria' => 'Complete contact details; answers match the programme. New applications: claimed by the officer on duty.', 'responsible_department' => 'Registration Team',
         ])->assertOk();
-        $this->asUser($this->lead)->postJson("/api/registration/forms/{$form->id}/submit-for-approval", ['review' => $this->fullReview()])->assertOk();
-        $this->app['auth']->forgetGuards();
-        $this->asUser($this->admin)->postJson("/api/registration/forms/{$form->id}/publish", ['note' => 'Approved for the December window.'])->assertOk();
+        $this->asUser($this->lead)->postJson("/api/registration/forms/{$form->id}/publish", ['review' => $this->fullReview(), 'note' => 'Ready for the December window.'])
+            ->assertOk()->assertJsonPath('data.status', 'published');
         $this->app['auth']->forgetGuards();
     }
 
@@ -112,38 +111,54 @@ class PublicRegistrationGoLiveTest extends FormsTestCase
         $this->assertSame(0, RegistrationForm::where('status', 'published')->count());
     }
 
-    public function test_the_registration_team_review_is_mandatory_and_management_keeps_final_publishing(): void
+    public function test_the_registration_team_publishes_directly_with_its_mandatory_review_and_management_keeps_oversight(): void
     {
         $this->seedForms();
         $form = RegistrationForm::where('slug', 'ssi-business-benefits-project')->firstOrFail();
         $this->asUser($this->lead)->putJson("/api/registration/forms/{$form->id}", ['review_criteria' => 'Criteria', 'responsible_department' => 'Registration Team'])->assertOk();
 
-        // Management cannot skip the team by publishing a draft directly, nor by submitting the review itself.
-        $this->asUser($this->admin)->postJson("/api/registration/forms/{$form->id}/publish")->assertStatus(409);
-        $this->asUser($this->admin)->postJson("/api/registration/forms/{$form->id}/submit-for-approval", ['review' => $this->fullReview()])->assertStatus(403);
-        $this->app['auth']->forgetGuards();
-
-        // The team must confirm every item.
-        $this->asUser($this->lead)->postJson("/api/registration/forms/{$form->id}/submit-for-approval")->assertStatus(422)->assertJsonValidationErrors('review');
+        // The team must confirm every checklist item in the same step as publishing.
+        $this->asUser($this->lead)->postJson("/api/registration/forms/{$form->id}/publish")->assertStatus(422)->assertJsonValidationErrors('review');
         $partial = $this->fullReview(); $partial['confirmations']['documents'] = false;
-        $this->asUser($this->lead)->postJson("/api/registration/forms/{$form->id}/submit-for-approval", ['review' => $partial])->assertStatus(422);
+        $this->asUser($this->lead)->postJson("/api/registration/forms/{$form->id}/publish", ['review' => $partial])->assertStatus(422);
         $this->assertSame('draft', $form->fresh()->status);
 
-        // A member of the Registration Team completes the review; Management sees it before deciding.
-        $this->asUser($this->member)->postJson("/api/registration/forms/{$form->id}/submit-for-approval", ['review' => $this->fullReview('Department agreed.')])->assertOk();
+        // A Registration Team member publishes directly — no separate Management approval — and Management is told.
+        Notification::fake();
+        $this->app['auth']->forgetGuards();
+        $this->asUser($this->member)->postJson("/api/registration/forms/{$form->id}/publish", ['review' => $this->fullReview('Department agreed.')])
+            ->assertOk()->assertJsonPath('data.status', 'published');
+        Notification::assertSentTo($this->admin, RegistrationAlertNotification::class, fn ($n) => str_contains($n->toArray($this->admin)['title'], 'published by the Registration Team'));
         $this->app['auth']->forgetGuards();
         $detail = $this->asUser($this->admin)->getJson("/api/registration/forms/{$form->id}")->assertOk()->json('data.team_review');
-        $this->assertTrue($detail['required']);
         $this->assertCount(7, $detail['recorded']['confirmed']);
         $this->assertSame('Department agreed.', $detail['recorded']['notes']);
         $this->assertSame('registration_member', $detail['recorded']['role']);
+        $published = \App\Models\RegistrationFormEvent::where('form_id', $form->id)->where('type', 'published')->latest('id')->first();
+        $this->assertSame('registration_member', $published->actor_role, 'the audit trail records who published');
 
-        // Only Management publishes.
+        // Management oversight: suspend takes it offline and locks it for the team until Management lifts it.
+        $this->asUser($this->member)->postJson("/api/registration/forms/{$form->id}/suspend", ['reason' => 'Pending legal check'])->assertStatus(403);
         $this->app['auth']->forgetGuards();
-        $this->asUser($this->lead)->postJson("/api/registration/forms/{$form->id}/publish")->assertStatus(403);
+        $this->asUser($this->admin)->postJson("/api/registration/forms/{$form->id}/suspend", ['reason' => 'Pending legal check'])->assertOk()->assertJsonPath('data.suspended', true);
+        $this->assertSame('unpublished', $form->fresh()->status);
         $this->app['auth']->forgetGuards();
-        $this->asUser($this->admin)->postJson("/api/registration/forms/{$form->id}/publish")->assertOk();
-        $this->assertSame('published', $form->fresh()->status);
+        $this->getJson("/api/public/registration-forms/{$form->slug}")->assertNotFound();
+        $this->asUser($this->lead)->postJson("/api/registration/forms/{$form->id}/publish", ['review' => $this->fullReview()])->assertStatus(409);
+        $this->app['auth']->forgetGuards();
+        $this->asUser($this->admin)->postJson("/api/registration/forms/{$form->id}/lift-suspension")->assertOk()->assertJsonPath('data.suspended', false)
+            ->assertJsonPath('data.status', 'unpublished');   // lifting never re-publishes: the team publishes again deliberately
+        $this->app['auth']->forgetGuards();
+        $this->getJson("/api/public/registration-forms/{$form->slug}")->assertNotFound();
+        $this->asUser($this->lead)->postJson("/api/registration/forms/{$form->id}/publish", ['review' => $this->fullReview()])->assertOk();
+
+        // Management may publish without the team checklist, but it is recorded as an override.
+        $edu = RegistrationForm::where('slug', 'ssi-education-scholarship-project')->firstOrFail();
+        $this->app['auth']->forgetGuards();
+        $this->asUser($this->admin)->putJson("/api/registration/forms/{$edu->id}", ['review_criteria' => 'Criteria', 'responsible_department' => 'Registration Team'])->assertOk();
+        $this->asUser($this->admin)->postJson("/api/registration/forms/{$edu->id}/publish")->assertOk();
+        $e = \App\Models\RegistrationFormEvent::where('form_id', $edu->id)->where('type', 'published')->latest('id')->first();
+        $this->assertTrue($e->meta['management_override']);
     }
 
     public function test_the_complete_public_workflow_for_a_flyer_programme(): void
@@ -152,7 +167,8 @@ class PublicRegistrationGoLiveTest extends FormsTestCase
         $this->seedForms();
         $form = RegistrationForm::where('slug', 'ssi-business-benefits-project')->firstOrFail();
         $this->getJson('/api/public/registration-forms')->assertOk()->assertJsonMissing(['slug' => $form->slug]);   // not public while a draft
-        $this->goLive($form);
+        // The Registration Team opens it to public applications (per-form settings: public applications + no rank rule).
+        $this->goLive($form, ['visibility_public' => true, 'configuration' => ['investor_rank_required' => false]]);
 
         // Visitor selects the flyer card.
         $card = collect($this->getJson('/api/public/registration-forms')->assertOk()->json('data'))->firstWhere('slug', $form->slug);
@@ -273,10 +289,23 @@ class PublicRegistrationGoLiveTest extends FormsTestCase
         $keys = $form->fields()->pluck('key')->all();
         foreach (['medical_condition', 'diagnosis', 'medical_history', 'health_records', 'medication'] as $k) { $this->assertNotContains($k, $keys); }
 
-        // Even with the full checklist, it cannot go for approval while "who can apply" is undecided.
-        $this->asUser($this->lead)->putJson("/api/registration/forms/{$form->id}", ['review_criteria' => 'Criteria', 'responsible_department' => 'Registration Team'])->assertOk();
-        $this->asUser($this->lead)->postJson("/api/registration/forms/{$form->id}/submit-for-approval", ['review' => $this->fullReview()])->assertStatus(422);
+        // It is seeded on a MANAGEMENT HOLD: no Registration Team member can submit or publish it, even with the full checklist.
+        $this->assertTrue($form->isSuspended());
+        $this->asUser($this->lead)->putJson("/api/registration/forms/{$form->id}", ['review_criteria' => 'Criteria', 'responsible_department' => 'Registration Team', 'eligibility_notes' => 'Guessed by staff'])->assertOk();
+        $this->asUser($this->lead)->postJson("/api/registration/forms/{$form->id}/submit-for-approval", ['review' => $this->fullReview()])->assertStatus(409);
+        $this->asUser($this->member)->postJson("/api/registration/forms/{$form->id}/publish", ['review' => $this->fullReview()])->assertStatus(409);
         $this->assertSame('draft', $form->fresh()->status);
+
+        // Only Management lifts the hold; re-seeding never re-applies it after that.
+        $this->asUser($this->lead)->postJson("/api/registration/forms/{$form->id}/lift-suspension")->assertStatus(403);
+        $this->app['auth']->forgetGuards();
+        $this->asUser($this->admin)->postJson("/api/registration/forms/{$form->id}/lift-suspension")->assertOk()->assertJsonPath('data.status', 'draft');
+        $this->assertSame('draft', $form->fresh()->status, 'lifting the hold never publishes the form');
+        $this->assertSame(0, $form->fresh()->version);
+        $this->assertSame(0, \App\Models\RegistrationFormEvent::where('form_id', $form->id)->where('type', 'published')->count());
+        $this->artisan('registration:seed-forms', ['--actor' => $this->admin->email])->expectsOutputToContain('exists   ssi-healthcare-support-project (left untouched)')->assertSuccessful();
+        $this->artisan('registration:seed-forms', ['--actor' => $this->admin->email, '--fill-empty-drafts' => true])->assertSuccessful();
+        $this->assertFalse($form->fresh()->isSuspended(), 're-seeding never reinstates a hold Management lifted');
         $this->app['auth']->forgetGuards();
         $this->getJson("/api/public/registration-forms/{$form->slug}")->assertNotFound();
     }
@@ -291,7 +320,7 @@ class PublicRegistrationGoLiveTest extends FormsTestCase
         $this->assertContains('relationship', $keys);
         $this->assertStringStartsWith('Parents and guardians.', $form->eligibility_notes);
 
-        $this->goLive($form);
+        $this->goLive($form, ['visibility_public' => true, 'configuration' => ['investor_rank_required' => false]]);   // configured public here so the public endpoint can be exercised
         $r = $this->apply($form, ['full_name' => 'Grace Guardian', 'email' => 'grace@example.com', 'phone' => '+2348022222222', 'country' => 'Nigeria', 'is_investor' => 'No',
             'relationship' => 'Parent', 'children_count' => 2, 'children_ages' => ['5 – 9'], 'benefits_of_interest' => ['School materials assistance'], 'planned_investment' => 250, 'consent' => true,
             'child_name' => 'Should be dropped', 'date_of_birth' => '2018-01-01'])->assertStatus(201);
@@ -318,24 +347,28 @@ class PublicRegistrationGoLiveTest extends FormsTestCase
         $this->assertTrue($closes->equalTo($form->fresh()->closes_at), 'publishing never moves the closing date');
     }
 
-    public function test_kids_and_business_2027_are_open_to_the_public_and_ranked_investors_only_on_the_investor_channel(): void
+    public function test_kids_and_business_2027_are_shown_publicly_but_applied_for_by_ranked_investors_on_the_dashboard(): void
     {
         $this->travelTo(Carbon::parse('2026-12-05 10:00', 'Africa/Lagos')->utc());
         $this->seedForms();
         $form = RegistrationForm::where('slug', 'ssi-kids-future-project')->firstOrFail();
-        $this->assertTrue((bool) $form->visibility_public);
+        $this->assertFalse((bool) $form->visibility_public);
         $this->assertTrue((bool) $form->visibility_investor);
+        $this->assertTrue($form->requirementConfig()['investor_rank_required']);
         $this->assertStringContainsString('ranked SSI investors', $form->eligibility_notes);
         $this->assertStringContainsString('$100 – $6,000', $form->eligibility_notes);
         $this->goLive($form);
 
-        $answers = ['full_name' => 'Grace Guardian', 'email' => 'grace@example.com', 'phone' => '+2348022222222', 'country' => 'Nigeria', 'is_investor' => 'No',
+        $answers = ['full_name' => 'Grace Guardian', 'email' => 'grace@example.com', 'phone' => '+2348022222222', 'country' => 'Nigeria', 'is_investor' => 'Yes',
             'relationship' => 'Parent', 'children_count' => 1, 'children_ages' => ['10 – 14'], 'benefits_of_interest' => ['Academic rewards'], 'planned_investment' => 300, 'consent' => true];
 
-        // Public: no login. The planned amount must respect the flyer range.
-        $this->apply($form, ['planned_investment' => 50] + $answers)->assertStatus(422);
-        $this->apply($form, ['planned_investment' => 7000] + $answers)->assertStatus(422);
-        $this->apply($form, $answers)->assertStatus(201);
+        // Public: the card, flyer and requirements are visible, the application is not.
+        $card = collect($this->getJson('/api/public/registration-forms')->assertOk()->json('data'))->firstWhere('slug', $form->slug);
+        $this->assertSame('investor_dashboard', $card['apply_via']);
+        $this->assertTrue($card['investor_rank_required']);
+        $this->assertNotNull($card['flyer']['url'] ?? null);
+        $this->assertSame('/investor/apply/ssi-kids-future-project', $card['investor_apply_path']);
+        $this->apply($form, $answers)->assertStatus(404);
 
         // Investor dashboard: listed, but an investor WITHOUT a rank cannot apply there.
         $this->investor->forceFill(['investor_rank_id' => null])->save();
@@ -345,16 +378,20 @@ class PublicRegistrationGoLiveTest extends FormsTestCase
         $this->post("/api/investor-investment/registration-forms/{$form->slug}/applications", ['answers' => $answers], ['Accept' => 'application/json'])
             ->assertStatus(403)->assertJsonPath('code', 'rank_required');
 
-        // A ranked investor can.
+        // A ranked investor can; the planned amount must respect the flyer range.
         $this->investor->forceFill(['investor_rank_id' => \App\Models\InvestorRank::orderBy('level')->value('id')])->save();
         $this->app['auth']->forgetGuards();
         $this->asUser($this->investor->fresh());
         $this->assertTrue(collect($this->getJson('/api/investor-investment/registration-forms')->json('data'))->firstWhere('slug', $form->slug)['investor_eligible']);
+        $this->post("/api/investor-investment/registration-forms/{$form->slug}/applications", ['answers' => ['planned_investment' => 7000] + $answers], ['Accept' => 'application/json'])->assertStatus(422);
         $this->post("/api/investor-investment/registration-forms/{$form->slug}/applications", ['answers' => ['email' => 'ivy-kids@example.com'] + $answers], ['Accept' => 'application/json'])->assertStatus(201);
         $this->assertSame(1, RegistrationFormSubmission::where('channel', 'investor')->where('user_id', $this->investor->id)->count());
 
-        // Family Benefits keeps no rank rule on the investor channel.
-        $this->assertNotContains('ssi-family-benefits-project', config('forms.ranked_investor_forms'));
+        // The rule is a per-form setting: the Registration Team can switch it off without a code change.
+        $this->app['auth']->forgetGuards();
+        $this->asUser($this->lead)->putJson("/api/registration/forms/{$form->id}", ['configuration' => ['investor_rank_required' => false]])->assertOk();
+        $this->assertFalse($form->fresh()->requirementConfig()['investor_rank_required']);
+        $this->assertFalse(RegistrationForm::where('slug', 'ssi-family-benefits-project')->firstOrFail()->requirementConfig()['investor_rank_required']);
     }
 
     public function test_kids_and_business_close_after_10_december_lagos_time(): void
@@ -380,9 +417,43 @@ class PublicRegistrationGoLiveTest extends FormsTestCase
         $this->artisan('registration:forms-status')
             ->expectsOutputToContain('Africa/Lagos')
             ->expectsOutputToContain('ssi-healthcare-support-project')
-            ->expectsOutputToContain('Registration Team review and "Submit for approval" not done yet.')
+            ->expectsOutputToContain('the Registration Team completes the review checklist and clicks "Publish".')
             ->assertSuccessful();
         $this->artisan('registration:forms-status', ['--json' => true])->assertSuccessful();
         $this->assertSame($before, RegistrationForm::orderBy('id')->get(['id', 'status', 'updated_at'])->toArray());
+    }
+
+    /** The seeded defaults, read back exactly as `registration:forms-status --json` reports them (the report quotes these). */
+    public function test_the_seeded_form_settings_match_the_report(): void
+    {
+        $this->seedForms();
+        \Illuminate\Support\Facades\Artisan::call('registration:forms-status', ['--json' => true]);
+        $rows = collect(json_decode(\Illuminate\Support\Facades\Artisan::output(), true)['forms'])->keyBy('slug');
+
+        $expect = [
+            'ssi-public-profile-recruitment'    => ['public', 'none', '—', '—'],
+            'ssi-kids-future-project'           => ['investor', 'active rank, any level', '2026-12-01 00:00 (Africa/Lagos)', '2026-12-11 00:00 (Africa/Lagos)'],
+            'ssi-business-benefits-project'     => ['investor', 'active rank, any level', '2026-12-01 00:00 (Africa/Lagos)', '2026-12-11 00:00 (Africa/Lagos)'],
+            'ssi-family-benefits-project'       => ['public investor', 'none', '2026-12-01 00:00 (Africa/Lagos)', '2026-12-16 00:00 (Africa/Lagos)'],
+            'ssi-education-scholarship-project' => ['public', 'none', '2026-12-01 00:00 (Africa/Lagos)', '2026-12-16 00:00 (Africa/Lagos)'],
+            'ssi-healthcare-support-project'    => ['public', 'none', '2026-12-01 00:00 (Africa/Lagos)', '2026-12-16 00:00 (Africa/Lagos)'],
+        ];
+        $this->assertEqualsCanonicalizing(array_keys($expect), $rows->keys()->all());
+        foreach ($expect as $slug => [$audience, $rank, $opens, $closes]) {
+            $r = $rows[$slug];
+            $this->assertSame('draft', $r['status'], $slug);
+            $held = $slug === 'ssi-healthcare-support-project';
+            $this->assertSame($held ? 'not listed (suspended by Management)' : 'not listed (not published)', $r['applicants_see'], $slug);
+            $this->assertSame($audience, $r['audience'], "$slug audience");
+            $this->assertSame($rank, $r['rank_rule'], "$slug rank rule");
+            $this->assertSame($opens, $r['opens'], "$slug opens");
+            $this->assertSame($closes, $r['closes'], "$slug closes");
+            $this->assertSame('manual', $r['assignment_rule'], $slug);
+            $this->assertSame('not recorded', $r['team_review'], "$slug needs the seven-item checklist");
+            $this->assertSame($held, $r['suspended'], "$slug: only Healthcare is on Management hold");
+            $this->assertTrue($r['listed_publicly'], "$slug: the card is shown on the public website once published (visibility is separate from eligibility)");
+        }
+        // Healthcare is held: it cannot be published while "who can apply" is undecided.
+        $this->assertNotEmpty($rows['ssi-healthcare-support-project']['blockers']);
     }
 }

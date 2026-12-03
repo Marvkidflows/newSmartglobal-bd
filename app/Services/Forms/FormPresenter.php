@@ -25,6 +25,21 @@ final class FormPresenter
             'timezone' => $form->timezone, 'availability' => $form->availability(),
         ];
 
+        // Requirements the Registration Team marked as public (config forms.configuration.text_keys.*.public) + who applies where.
+        $cfg = $form->requirementConfig();
+        foreach ((array) config('forms.configuration.text_keys', []) as $k => $meta) {
+            if (! empty($meta['public'])) {
+                $out[$k] = $cfg[$k] ?? null;
+            }
+        }
+        $out['investor_rank_required'] = (bool) $cfg['investor_rank_required'];
+        $out['minimum_rank'] = ($cfg['investor_rank_required'] && ! empty($cfg['minimum_rank_level']))
+            ? \App\Models\InvestorRank::where('level', (int) $cfg['minimum_rank_level'])->value('name') : null;
+        // 'public' = anyone applies on the website; 'investor_dashboard' = shown publicly, but applications are made after logging in.
+        $out['apply_via'] = $form->acceptsPublicApplications() ? 'public' : ($form->visibility_investor ? 'investor_dashboard' : 'none');
+        $out['listed_publicly'] = $form->listedPublicly();
+        $out['investor_apply_path'] = $form->visibility_investor ? '/investor/apply/' . $form->slug : null;
+
         if ($withFields) {
             $out['fields'] = $form->fields->map(fn ($f) => self::publicField($f->definition()))->values()->all();
         }
@@ -57,6 +72,8 @@ final class FormPresenter
             'unpublished_at' => optional($form->unpublished_at)->toIso8601String(), 'updated_at' => optional($form->updated_at)->toIso8601String(),
             'flyer' => $form->flyer?->present(), 'banner' => $form->banner?->present(),
             'fields' => $form->fields->map(fn ($f) => $f->definition())->values()->all(),
+            'configuration' => $form->requirementConfig(),
+            'suspended' => $form->isSuspended(), 'suspended_at' => optional($form->suspended_at)->toIso8601String(), 'suspension_reason' => $form->suspension_reason,
         ], $extra);
     }
 }

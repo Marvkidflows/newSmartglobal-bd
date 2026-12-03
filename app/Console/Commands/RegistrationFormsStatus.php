@@ -27,21 +27,28 @@ class RegistrationFormsStatus extends Command
             $blockers = $f->status === 'published' ? [] : $forms->readiness($f)['problems'];
             if ($review['required'] && $review['recorded'] === null && $f->status !== 'published') {
                 $blockers[] = $f->status === 'pending_approval'
-                    ? 'Awaiting Management approval, but no Registration Team review is recorded (return it to the team).'
-                    : 'Registration Team review and "Submit for approval" not done yet.';
+                    ? 'Sent to Management, but no Registration Team review is recorded (return it to the team, or the team publishes it with the checklist).'
+                    : 'Not published yet: the Registration Team completes the review checklist and clicks "Publish".';
             }
             if ($f->status === 'pending_approval' && $review['recorded'] !== null) {
-                $blockers[] = 'Waiting for Management to approve and publish.';
+                $blockers[] = 'Sent to Management for a look before publishing (optional route): Management or the Registration Team can publish it.';
             }
 
             return [
                 'slug' => $f->slug, 'status' => $f->status, 'enabled' => (bool) $f->enabled,
-                'audience' => trim(($f->visibility_public ? 'public ' : '') . ($f->visibility_investor ? 'investor' : '')) ?: 'none',
+                // Who may APPLY (effective: a ranked-only form never takes public applications) and whether the card is listed publicly.
+                'audience' => trim(($f->acceptsPublicApplications() ? 'public ' : '') . ($f->visibility_investor ? 'investor' : '')) ?: 'none',
+                'listed_publicly' => $f->listedPublicly(),
                 'opens' => $fmt($f->opens_at), 'closes' => $fmt($f->closes_at),
-                'applicants_see' => $f->status === 'published' && $f->enabled ? $f->availability() : 'not listed (not published)',
+                'applicants_see' => $f->isSuspended() ? 'not listed (suspended by Management)' : ($f->status === 'published' && $f->enabled ? $f->availability() : 'not listed (not published)'),
                 'questions' => $f->fields->where('type', '!=', 'info')->count(),
                 'team_review' => $review['required'] ? ($review['recorded'] ? 'recorded by ' . ($review['recorded']['by'] ?? '?') : 'not recorded') : 'not required',
                 'applications' => $f->submissions()->count(),
+                // Who may apply (per-form configuration, Dec 2026): visible in --json for verification against the report.
+                'rank_rule' => ($c = $f->requirementConfig())['investor_rank_required']
+                    ? 'active rank' . (! empty($c['minimum_rank_level']) ? ', minimum level ' . $c['minimum_rank_level'] : ', any level') : 'none',
+                'assignment_rule' => $c['assignment_rule'] ?? 'manual',
+                'suspended' => $f->isSuspended(),
                 'blockers' => array_values(array_unique($blockers)),
             ];
         })->all();

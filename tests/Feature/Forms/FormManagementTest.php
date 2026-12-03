@@ -186,26 +186,42 @@ class FormManagementTest extends FormsTestCase
         $this->assertSame($f->title, $v->snapshot['title']);
     }
 
-    public function test_nothing_is_published_silently_a_member_and_a_lead_cannot_publish_by_default(): void
+    public function test_the_registration_team_publishes_directly_by_default(): void
     {
-        $f = $this->makeForm(['status' => 'pending_approval', 'submitted_for_approval_by' => $this->member->id]);
-
-        $this->asUser($this->member)->postJson("/api/registration/forms/{$f->id}/publish")->assertStatus(403);
-        $this->asUser($this->lead)->postJson("/api/registration/forms/{$f->id}/publish")->assertStatus(403);
-        $this->asUser($this->member)->postJson("/api/registration/forms/{$f->id}/reject", ['reason' => 'No thanks'])->assertStatus(403);
-        $this->assertSame('pending_approval', $f->fresh()->status);
-    }
-
-    public function test_a_registration_lead_can_never_publish_whatever_the_configuration(): void
-    {
-        config(['forms.publish_approver' => 'lead']);   // a legacy setting: it must have no effect any more
-
-        $theirs = $this->makeForm(['status' => 'pending_approval', 'submitted_for_approval_by' => $this->member->id]);
-        $this->asUser($this->lead)->postJson("/api/registration/forms/{$theirs->id}/publish")->assertStatus(403);
-        $this->assertSame('pending_approval', $theirs->fresh()->status);
+        // Management directive (Dec 2026): no separate Management approval is required for every form.
+        $pending = $this->makeForm(['status' => 'pending_approval', 'submitted_for_approval_by' => $this->member->id]);
+        $this->asUser($this->member)->postJson("/api/registration/forms/{$pending->id}/publish")->assertOk()->assertJsonPath('data.status', 'published');
 
         $draft = $this->makeForm();
-        $this->asUser($this->lead)->postJson("/api/registration/forms/{$draft->id}/publish")->assertStatus(403);
+        $this->asUser($this->lead)->postJson("/api/registration/forms/{$draft->id}/publish")->assertOk()->assertJsonPath('data.status', 'published');
+        $this->assertTrue(RegistrationFormEvent::where('form_id', $draft->id)->where('type', 'published')->first()->meta['direct']);
+        $this->asUser($this->lead)->postJson("/api/registration/forms/{$draft->id}/publish")->assertStatus(409);   // already live
+    }
+
+    public function test_every_registration_officer_can_publish_and_unpublish_and_no_setting_restricts_it_to_leads(): void
+    {
+        // Management decision (3 Dec 2026): a legacy / attempted Lead-only setting must have NO effect.
+        config(['forms.publish_roles' => ['registration_lead']]);
+        putenv('FORMS_PUBLISH_ROLES=registration_lead');
+        $f = $this->makeForm();
+        $this->asUser($this->member)->postJson("/api/registration/forms/{$f->id}/publish")->assertOk()->assertJsonPath('data.status', 'published');
+        $this->asUser($this->member)->postJson("/api/registration/forms/{$f->id}/unpublish", ['reason' => 'Correcting dates'])->assertOk();
+        $this->asUser($this->member)->postJson("/api/registration/forms/{$f->id}/publish")->assertOk();
+        putenv('FORMS_PUBLISH_ROLES');
+
+        // Everything is in the audit trail with the officer, their role and the time.
+        $events = RegistrationFormEvent::where('form_id', $f->id)->whereIn('type', ['published', 'unpublished'])->orderBy('id')->get();
+        $this->assertSame(['published', 'unpublished', 'published'], $events->pluck('type')->all());
+        foreach ($events as $e) {
+            $this->assertSame($this->member->id, $e->actor_id);
+            $this->assertSame('registration_member', $e->actor_role);
+            $this->assertNotNull($e->created_at);
+        }
+        // Nobody outside the Registration Team / Management can publish.
+        foreach (['financial', 'marvflow', 'investor'] as $who) {
+            $this->app['auth']->forgetGuards();
+            $this->asUser($this->{$who})->postJson("/api/registration/forms/{$f->id}/unpublish", ['reason' => 'Not allowed'])->assertStatus(403);
+        }
     }
 
     public function test_management_can_publish_a_draft_directly_and_may_approve_their_own_submission(): void
@@ -247,7 +263,7 @@ class FormManagementTest extends FormsTestCase
     }
 
     // ── live forms ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
-    public function test_a_live_form_keeps_its_structure_and_address_but_a_lead_can_adjust_operational_settings(): void
+    public function test_a_live_form_keeps_its_structure_and_address_but_the_team_can_adjust_operational_settings(): void
     {
         $f = $this->publishedForm();
 
@@ -259,25 +275,28 @@ class FormManagementTest extends FormsTestCase
         $this->asUser($this->lead)->putJson("/api/registration/forms/{$f->id}", ['closes_at' => $close, 'instructions' => 'Bring your ID'])->assertOk();
         $this->assertSame('Bring your ID', $f->fresh()->instructions);
 
-        $this->asUser($this->member)->putJson("/api/registration/forms/{$f->id}", ['closes_at' => $close])->assertStatus(403);
+        $later = now()->addDays(12)->format('Y-m-d H:i:s');
+        $this->asUser($this->member)->putJson("/api/registration/forms/{$f->id}", ['closes_at' => $later])->assertOk();   // officers extend periods too
+        $this->asUser($this->financial)->putJson("/api/registration/forms/{$f->id}", ['closes_at' => $close])->assertStatus(403);
         $this->assertSame(1, $f->fresh()->version, 'operational edits do not create a new version');
     }
 
-    public function test_only_lead_or_admin_may_unpublish_and_a_reason_is_mandatory(): void
+    public function test_any_registration_officer_may_unpublish_and_a_reason_is_mandatory(): void
     {
         $f = $this->publishedForm();
 
-        $this->asUser($this->member)->postJson("/api/registration/forms/{$f->id}/unpublish", ['reason' => 'No longer needed'])->assertStatus(403);
-        $this->asUser($this->lead)->postJson("/api/registration/forms/{$f->id}/unpublish", ['reason' => ''])->assertStatus(422);
-        $this->asUser($this->lead)->postJson("/api/registration/forms/{$f->id}/unpublish", ['reason' => 'Campaign ended'])->assertOk()->assertJsonPath('data.status', 'unpublished');
+        $this->asUser($this->member)->postJson("/api/registration/forms/{$f->id}/unpublish", ['reason' => ''])->assertStatus(422);
+        $this->asUser($this->member)->postJson("/api/registration/forms/{$f->id}/unpublish", ['reason' => 'Campaign ended'])->assertOk()->assertJsonPath('data.status', 'unpublished');
         $this->assertDatabaseHas('registration_form_events', ['form_id' => $f->id, 'type' => 'unpublished', 'reason' => 'Campaign ended']);
     }
 
-    public function test_enable_and_disable_need_lead_or_admin_and_disabling_needs_a_reason(): void
+    public function test_any_registration_officer_may_close_and_reopen_applications_and_closing_needs_a_reason(): void
     {
         $f = $this->publishedForm();
 
-        $this->asUser($this->member)->postJson("/api/registration/forms/{$f->id}/enabled", ['enabled' => false, 'reason' => 'Pause'])->assertStatus(403);
+        $this->asUser($this->member)->postJson("/api/registration/forms/{$f->id}/enabled", ['enabled' => false])->assertStatus(422);
+        $this->asUser($this->member)->postJson("/api/registration/forms/{$f->id}/enabled", ['enabled' => false, 'reason' => 'Pause'])->assertOk()->assertJsonPath('data.enabled', false);
+        $this->asUser($this->member)->postJson("/api/registration/forms/{$f->id}/enabled", ['enabled' => true])->assertOk();
         $this->asUser($this->lead)->postJson("/api/registration/forms/{$f->id}/enabled", ['enabled' => false])->assertStatus(422);
         $this->asUser($this->lead)->postJson("/api/registration/forms/{$f->id}/enabled", ['enabled' => false, 'reason' => 'Pause for review'])->assertOk()->assertJsonPath('data.enabled', false);
         $this->asUser($this->lead)->postJson("/api/registration/forms/{$f->id}/enabled", ['enabled' => true])->assertOk()->assertJsonPath('data.enabled', true);
@@ -337,7 +356,9 @@ class FormManagementTest extends FormsTestCase
         $f = $this->makeForm();
 
         $r = $this->asUser($this->member)->getJson("/api/registration/forms/{$f->id}")->assertOk();
-        $r->assertJsonPath('data.readiness.problems', [])->assertJsonPath('data.permissions.publish', false)->assertJsonPath('data.permissions.edit_forms', true);
+        // Management decision (3 Dec 2026): every Registration Officer publishes; suspending and restoring stay with Management.
+        $r->assertJsonPath('data.readiness.problems', [])->assertJsonPath('data.permissions.publish', true)->assertJsonPath('data.permissions.edit_forms', true)
+            ->assertJsonPath('data.permissions.unpublish', true)->assertJsonPath('data.permissions.suspend_forms', false)->assertJsonPath('data.permissions.restore_forms', false);
         $this->asUser($this->admin)->getJson("/api/registration/forms/{$f->id}")->assertJsonPath('data.permissions.publish', true);
     }
 }

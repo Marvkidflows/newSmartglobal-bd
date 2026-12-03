@@ -24,7 +24,9 @@ class StaffMessageController extends Controller
     // GET /admin/staff-messages | /financial/staff-messages
     public function index(Request $request)
     {
+        // Only the Admin <-> Financial channel. Registration Team conversations live in the same table (channel 'registration') and are never shown here.
         $messages = StaffMessage::with('sender:id,name,role')
+            ->where(fn ($q) => $q->where('channel', 'financial')->orWhereNull('channel'))
             ->orderBy('created_at', 'asc')
             ->get()
             ->map(fn (StaffMessage $m) => $this->format($m));
@@ -47,6 +49,7 @@ class StaffMessageController extends Controller
         $sender = Auth::user();
 
         $message = StaffMessage::create([
+            'channel'   => 'financial',
             'sender_id' => $sender->id,
             'subject'   => $subject,
             'body'      => $content['body'],

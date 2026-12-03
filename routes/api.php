@@ -1009,3 +1009,6 @@ require __DIR__ . '/programmes.php';
 
 // CENTRAL FORM MANAGEMENT SYSTEM — public/programme/recruitment forms, applications, Registration Team workspace. Self-contained route file.
 require __DIR__ . '/forms.php';
+
+// REGISTRATION TEAM COMMUNICATION (Dec 2026) — Management <-> Registration Team messages, and Registration Team -> MarvFlow requests.
+require __DIR__ . '/registration_messages.php';

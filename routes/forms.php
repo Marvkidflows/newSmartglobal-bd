@@ -59,6 +59,8 @@ Route::middleware(['auth:sanctum', 'staff.active', 'registration.team'])->prefix
     Route::post('/forms/{form}/reject',          [StaffFormController::class, 'reject'])->whereNumber('form')->name('forms.reject');
     Route::post('/forms/{form}/return-to-draft', [StaffFormController::class, 'returnToDraft'])->whereNumber('form')->name('forms.return-to-draft');
     Route::post('/forms/{form}/unpublish',       [StaffFormController::class, 'unpublish'])->whereNumber('form')->name('forms.unpublish');
+    Route::post('/forms/{form}/suspend',         [StaffFormController::class, 'suspend'])->whereNumber('form')->name('forms.suspend');            // Management only (service)
+    Route::post('/forms/{form}/lift-suspension', [StaffFormController::class, 'liftSuspension'])->whereNumber('form')->name('forms.lift-suspension');
     Route::post('/forms/{form}/enabled',         [StaffFormController::class, 'enabled'])->whereNumber('form')->name('forms.enabled');
     Route::get('/forms/{form}/preview',          [StaffFormController::class, 'preview'])->whereNumber('form')->name('forms.preview');
     Route::get('/forms/{form}/events',           [StaffFormController::class, 'events'])->whereNumber('form')->name('forms.events');

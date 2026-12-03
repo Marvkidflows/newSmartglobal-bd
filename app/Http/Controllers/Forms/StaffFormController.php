@@ -39,6 +39,15 @@ class StaffFormController extends Controller
             'limits' => config('forms.limits') + ['file_max_kb' => app(\App\Services\Forms\FormFileStore::class)->effectiveMaxKb(), 'max_files_per_field' => config('forms.files.max_files_per_field')],
             'permissions' => FormPermissions::summary($request->user()),
             'timezones' => \DateTimeZone::listIdentifiers(), 'default_timezone' => config('forms.default_timezone'),
+            // Per-form requirements vocabulary + who can receive automatic assignments.
+            'configuration' => [
+                'text_keys' => config('forms.configuration.text_keys'), 'assignment_rules' => config('forms.configuration.assignment_rules'),
+                'defaults' => config('forms.configuration.defaults'), 'max_scoring_criteria' => config('forms.configuration.max_scoring_criteria'),
+            ],
+            'assignable_staff' => \App\Models\User::whereIn('role', ['registration_member', 'registration_lead', 'admin'])->where('status', 'active')
+                ->orderBy('name')->get(['id', 'name', 'role'])->map(fn ($u) => ['id' => $u->id, 'name' => $u->name, 'role' => $u->role])->values()->all(),
+            'team_review' => ['required_for' => config('forms.team_review.required_for'), 'items' => config('forms.team_review.items')],
+            'ranks' => \App\Models\InvestorRank::orderBy('level')->get(['level', 'name'])->map(fn ($r) => ['level' => $r->level, 'name' => $r->name])->values()->all(),
         ]);
     }
 
@@ -62,6 +71,7 @@ class StaffFormController extends Controller
             'visibility_public' => $f->visibility_public, 'visibility_investor' => $f->visibility_investor,
             'opens_at' => optional($f->opens_at)->toIso8601String(), 'closes_at' => optional($f->closes_at)->toIso8601String(), 'timezone' => $f->timezone, 'archived_at' => optional($f->archived_at)->toIso8601String(),
             'applications_count' => $f->submissions_count, 'flyer_url' => $f->flyer?->url(), 'updated_at' => optional($f->updated_at)->toIso8601String(),
+            'suspended' => $f->suspended_at !== null,
         ])->values()->all();
 
         return response()->json(['data' => $rows, 'permissions' => FormPermissions::summary($request->user())]);
@@ -145,7 +155,24 @@ class StaffFormController extends Controller
     {
         FormPermissions::authorize($request->user(), 'view_forms');
 
-        return response()->json(['data' => $this->detail($request, $this->forms->publish($form, $request->user(), $request->input('note')))]);
+        $request->validate(['note' => 'nullable|string|max:1000', 'review' => 'nullable|array', 'review.confirmations' => 'nullable|array', 'review.notes' => 'nullable|string|max:2000']);
+
+        return response()->json(['data' => $this->detail($request, $this->forms->publish($form, $request->user(), $request->input('note'), $request->input('review')))]);
+    }
+
+    /** Management override: suspend (offline + locked) / lift. */
+    public function suspend(Request $request, RegistrationForm $form): JsonResponse
+    {
+        FormPermissions::authorize($request->user(), 'view_forms');
+
+        return response()->json(['data' => $this->detail($request, $this->forms->suspend($form, $request->user(), (string) $request->input('reason', '')))]);
+    }
+
+    public function liftSuspension(Request $request, RegistrationForm $form): JsonResponse
+    {
+        FormPermissions::authorize($request->user(), 'view_forms');
+
+        return response()->json(['data' => $this->detail($request, $this->forms->liftSuspension($form, $request->user(), $request->input('reason')))]);
     }
 
     public function reject(Request $request, RegistrationForm $form): JsonResponse

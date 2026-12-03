@@ -20,6 +20,8 @@ class ProgrammeDailyTasksAndNeedsTest extends ProgrammeTestCase
 
     public function test_four_daily_tasks_are_created_and_assigned_once_per_day_to_approved_participants(): void
     {
+        // "Today" is 8 Dec, so the dashboard's automatic top-up (today's tasks) adds nothing beyond the two runs below.
+        $this->travelTo(\Carbon\Carbon::parse('2026-12-08 10:00', 'Africa/Lagos')->utc());
         $approved = $this->enrol('a@example.test', 'kids_future');
         $pending  = $this->enrol('p@example.test', 'kids_future', 'under_review');
         $other    = $this->enrol('b@example.test', 'business_benefits');

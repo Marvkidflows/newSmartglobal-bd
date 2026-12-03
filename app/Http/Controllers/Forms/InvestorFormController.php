@@ -32,18 +32,10 @@ class InvestorFormController extends Controller
         return RegistrationFormSubmission::where('reference', strtoupper($reference))->where('user_id', $request->user()->id)->where('channel', 'investor')->firstOrFail();
     }
 
-    /** Forms listed in config forms.ranked_investor_forms need a ranked investor on this channel. */
-    private function rankRequired(RegistrationForm $form): bool
-    {
-        return in_array($form->slug, (array) config('forms.ranked_investor_forms', []), true);
-    }
-
+    /** Rank rule (active rank + optional minimum level) — see RegistrationForm::rankEligibility(). */
     private function eligibility(RegistrationForm $form, $user): array
     {
-        if (! $this->rankRequired($form)) { return ['investor_eligible' => true, 'requires_rank' => false]; }
-        $ok = $user && $user->investor_rank_id !== null;
-        return ['investor_eligible' => $ok, 'requires_rank' => true,
-            'ineligible_reason' => $ok ? null : 'This programme is for ranked SSI investors, and your account does not hold a rank yet.'];
+        return $form->rankEligibility($user);
     }
 
     public function index(Request $request): JsonResponse

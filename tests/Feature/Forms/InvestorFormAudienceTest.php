@@ -20,7 +20,10 @@ class InvestorFormAudienceTest extends FormsTestCase
         $public = array_column($this->getJson('/api/public/registration-forms')->json('data'), 'slug');
         $investor = array_column($this->asUser($this->investor)->getJson(self::BASE . '/registration-forms')->json('data'), 'slug');
 
-        $this->assertEqualsCanonicalizing(['public-only', 'both'], $public);
+        $this->assertEqualsCanonicalizing(['public-only', 'investor-only', 'both'], $public);   // investor-only is shown, marked "apply via Investor Dashboard"
+        $cards = collect($this->getJson('/api/public/registration-forms')->json('data'))->keyBy('slug');
+        $this->assertSame('investor_dashboard', $cards['investor-only']['apply_via']);
+        $this->assertSame('public', $cards['both']['apply_via']);
         $this->assertEqualsCanonicalizing(['investor-only', 'both'], $investor);
     }
 
@@ -50,7 +53,7 @@ class InvestorFormAudienceTest extends FormsTestCase
         $this->publishedForm(['slug' => 'inv', 'visibility_public' => false, 'visibility_investor' => true]);
         $this->publishedForm(['slug' => 'pub', 'visibility_public' => true, 'visibility_investor' => false]);
 
-        $this->getJson('/api/public/registration-forms/inv')->assertStatus(404);
+        $this->assertArrayNotHasKey('fields', $this->getJson('/api/public/registration-forms/inv')->assertOk()->json('data'));
         $this->post('/api/public/registration-forms/inv/applications', ['answers' => $this->validAnswers()], ['Accept' => 'application/json'])->assertStatus(404);
         $this->asUser($this->investor)->getJson(self::BASE . '/registration-forms/pub')->assertStatus(404);
         $this->asUser($this->investor)->post(self::BASE . '/registration-forms/pub/applications', ['answers' => $this->validAnswers()], ['Accept' => 'application/json'])->assertStatus(404);
@@ -97,5 +100,41 @@ class InvestorFormAudienceTest extends FormsTestCase
 
         $this->assertSame(0, \Illuminate\Support\Facades\DB::table('registration_applications')->count());
         $this->asUser($this->lead)->getJson('/api/registration/form-applications')->assertJsonPath('meta.total', 1);
+    }
+
+    /** Dec 2026 verification against SSI's ranking system: holding investor_rank_id is not enough. */
+    public function test_rank_rule_requires_an_active_rank_and_respects_a_minimum_rank(): void
+    {
+        $f = $this->publishedForm(['slug' => 'ranked', 'visibility_public' => false, 'visibility_investor' => true]);
+        $f->update(['configuration' => ['investor_rank_required' => true]]);
+        $bronze = \App\Models\InvestorRank::where('level', 1)->value('id');
+        $gold   = \App\Models\InvestorRank::where('level', 3)->value('id');
+        $send = fn (string $email) => $this->post(self::BASE . '/registration-forms/ranked/applications', ['answers' => $this->validAnswers(['email' => $email])], ['Accept' => 'application/json']);
+        $as = function (array $state) { $this->investor->forceFill($state)->save(); $this->app['auth']->forgetGuards(); $this->asUser($this->investor->fresh()); };
+
+        $as(['investor_rank_id' => null, 'rank_status' => 'active']);
+        $send('a@example.test')->assertStatus(403)->assertJsonPath('code', 'rank_required');
+
+        // A suspended or revoked rank keeps investor_rank_id in the database, but it does NOT qualify.
+        foreach (['suspended', 'revoked'] as $state) {
+            $as(['investor_rank_id' => $bronze, 'rank_status' => $state]);
+            $row = collect($this->getJson(self::BASE . '/registration-forms')->json('data'))->firstWhere('slug', 'ranked');
+            $this->assertFalse($row['investor_eligible'], "$state rank must not qualify");
+            $send("$state@example.test")->assertStatus(403);
+        }
+
+        // Any ACTIVE rank qualifies by default.
+        $as(['investor_rank_id' => $bronze, 'rank_status' => 'active']);
+        $send('bronze@example.test')->assertStatus(201);
+
+        // A form may set a minimum rank (e.g. Gold, level 3).
+        $f->update(['configuration' => ['investor_rank_required' => true, 'minimum_rank_level' => 3]]);
+        $as(['investor_rank_id' => $bronze, 'rank_status' => 'active']);
+        $this->assertStringContainsString('Gold or above', collect($this->getJson(self::BASE . '/registration-forms')->json('data'))->firstWhere('slug', 'ranked')['ineligible_reason']);
+        $send('bronze2@example.test')->assertStatus(403);
+        $as(['investor_rank_id' => $gold, 'rank_status' => 'active']);
+        $send('gold@example.test')->assertStatus(201);
+
+        $this->assertSame(0, \App\Models\RegistrationFormSubmission::where('applicant_email', 'like', '%suspended%')->orWhere('applicant_email', 'like', '%revoked%')->count());
     }
 }

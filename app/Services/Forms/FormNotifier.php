@@ -76,6 +76,28 @@ class FormNotifier
         });
     }
 
+    /** Management oversight: the Registration Team published a form directly. Every active admin is told who published it. */
+    public function formPublishedByTeam(RegistrationForm $form, User $actor): void
+    {
+        $this->safely(function () use ($form, $actor) {
+            $note = new RegistrationAlertNotification('Form published by the Registration Team', "The form \"{$form->title}\" was published by {$actor->name}.", 'form_published', ['link' => "/registration/forms/{$form->id}", 'form_id' => $form->id]);
+            User::where('role', 'admin')->where('status', 'active')->where('id', '!=', $actor->id)->get()->each(fn (User $u) => $u->notify($note));
+        });
+    }
+
+    /** Management suspended (or lifted the suspension of) a form: every active Registration Team member is told, with the reason. */
+    public function formSuspended(RegistrationForm $form, User $actor, string $reason, bool $suspended): void
+    {
+        $this->safely(function () use ($form, $actor, $reason, $suspended) {
+            $note = new RegistrationAlertNotification(
+                $suspended ? 'Form suspended by Management' : 'Form suspension lifted',
+                $suspended ? "The form \"{$form->title}\" was suspended by {$actor->name}. Reason: {$reason}" : "Management lifted the suspension of \"{$form->title}\". It is still offline until it is published again.",
+                'form_suspended', ['link' => "/registration/forms/{$form->id}", 'form_id' => $form->id]
+            );
+            User::whereIn('role', ['registration_member', 'registration_lead'])->where('status', 'active')->get()->each(fn (User $u) => $u->notify($note));
+        });
+    }
+
     public function formDecision(RegistrationForm $form, bool $approved): void
     {
         $this->safely(function () use ($form, $approved) {

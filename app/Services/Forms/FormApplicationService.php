@@ -109,8 +109,15 @@ class FormApplicationService
             throw $e;
         }
 
-        $this->notifier->newApplication($submission);
-        $this->notifier->confirmation($submission, $token);
+        $assignee = $this->autoAssign($submission, $form);
+        $notify = (array) ($form->requirementConfig()['notifications'] ?? []);
+        if ($notify['notify_team_on_submission'] ?? true) {
+            $this->notifier->newApplication($submission);
+        }
+        if ($assignee && ($notify['notify_assignee'] ?? true)) {
+            $this->notifier->assigned($submission, $assignee);
+        }
+        $this->notifier->confirmation($submission, $token);   // always sent: it carries the applicant's reference and access code
 
         return ['submission' => $submission->fresh(), 'token' => $token];
     }
@@ -488,7 +495,58 @@ class FormApplicationService
             'investor_matches' => $this->investorMatches($s),
             // What the applicant DECLARED (never treated as verified) and what staff have verified, if anything.
             'investor_identification' => $this->investorIdentification($s),
+            // The form's own review configuration (set by the Registration Team), shown beside the application as the reviewer's reference.
+            'form_requirements' => $this->formRequirements($s),
         ];
+    }
+
+    /** Review criteria, scoring, approval/rejection requirements and correction procedure of the application's form (staff only). */
+    private function formRequirements(RegistrationFormSubmission $s): ?array
+    {
+        $form = RegistrationForm::find($s->form_id);
+        if (! $form) {
+            return null;
+        }
+        $c = $form->requirementConfig();
+
+        return [
+            'review_criteria' => $form->review_criteria, 'responsible_department' => $form->responsible_department, 'who_can_apply' => $form->eligibility_notes,
+            'not_eligible' => $c['not_eligible'] ?? null, 'required_information' => $c['required_information'] ?? null, 'supporting_documents' => $c['supporting_documents'] ?? null,
+            'approval_requirements' => $c['approval_requirements'] ?? null, 'rejection_requirements' => $c['rejection_requirements'] ?? null,
+            'correction_procedure' => $c['correction_procedure'] ?? null, 'scoring' => array_values((array) ($c['scoring'] ?? [])),
+        ];
+    }
+
+    /**
+     * Apply the form's assignment rule to a NEW application (config: manual | specific | round_robin). Recorded as a system event; never throws —
+     * an application is never lost because automatic assignment could not be applied.
+     */
+    private function autoAssign(RegistrationFormSubmission $s, RegistrationForm $form): ?User
+    {
+        try {
+            $c = $form->requirementConfig();
+            $rule = $c['assignment_rule'] ?? 'manual';
+            $assignee = null;
+            if ($rule === 'specific' && ! empty($c['assign_to_user_id'])) {
+                $assignee = User::whereKey($c['assign_to_user_id'])->whereIn('role', self::ASSIGNABLE_ROLES)->where('status', 'active')->first();
+            } elseif ($rule === 'round_robin') {
+                // The active Registration Team officer with the fewest open applications on this form (ties: lowest id). Admins are not in the rotation.
+                $assignee = User::whereIn('role', ['registration_member', 'registration_lead'])->where('status', 'active')->get()
+                    ->sortBy(fn (User $u) => sprintf('%08d-%010d', RegistrationFormSubmission::where('form_id', $form->id)->where('assigned_to', $u->id)
+                        ->whereNotIn('status', self::FINAL)->count(), $u->id))
+                    ->first();
+            }
+            if (! $assignee) {
+                return null;
+            }
+            $s->update(['assigned_to' => $assignee->id]);
+            $this->event($s, 'assigned', 'staff', 'system', null, 'Automatic assignment', null, null, null, ['from_user' => null, 'to_user' => $assignee->id, 'rule' => $rule]);
+
+            return $assignee;
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Automatic assignment failed', ['submission_id' => $s->id, 'error' => class_basename($e)]);
+            return null;
+        }
     }
 
     /** Declared connection (from the applicant's own answers) + staff verification state. A declaration alone is never verified status. */

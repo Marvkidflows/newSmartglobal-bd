@@ -195,7 +195,8 @@ class ProgrammeStaffController extends Controller
         $s = $this->svc->setting($key);
         if (array_key_exists('features', $d)) {   // merge, so saving one feature never erases another (e.g. the investment plan link)
             $d['features'] = array_replace_recursive((array) ($s->features ?? []), (array) $d['features']);
-            if (isset($d['features']['daily_tasks']['slots'])) { $d['features']['daily_tasks']['slots'] = array_values((array) $r->input('features.daily_tasks.slots')); }
+            // A list replaces the old list (array_replace_recursive would merge it index by index); only when the request sends new slots.
+            if ($r->has('features.daily_tasks.slots')) { $d['features']['daily_tasks']['slots'] = array_values((array) $r->input('features.daily_tasks.slots')); }
         }
         $s->fill($d)->forceFill(['updated_by' => $r->user()->id])->save();
         $this->svc->audit($r->user(), 'settings.update', $key, 'settings', $s->id, array_keys($d));

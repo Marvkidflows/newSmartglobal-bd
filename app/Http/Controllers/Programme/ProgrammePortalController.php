@@ -61,6 +61,9 @@ class ProgrammePortalController extends Controller
     {
         $e = $r->attributes->get('enrolment');
         $full = $e->isApproved();
+        if ($full) {
+            $this->svc->ensureTodaysDailyTasks($e->programme_key, $e->id);   // automatic: no command needed if the nightly run was missed
+        }
         $out = ['enrolment' => $this->enrolment($e), 'programme' => $this->programme($e->programme_key), 'access' => $full ? 'full' : (in_array($e->status, ['rejected', 'closed']) ? 'none' : 'application_only')];
         if ($full) {
             $a = ProgrammeTaskAssignment::where('enrolment_id', $e->id)->whereHas('task', fn ($q) => $q->where('status', 'published'));
@@ -75,6 +78,9 @@ class ProgrammePortalController extends Controller
     public function tasks(Request $r)
     {
         $e = $r->attributes->get('enrolment');
+        if ($e->isApproved()) {
+            $this->svc->ensureTodaysDailyTasks($e->programme_key, $e->id);
+        }
         $rows = ProgrammeTaskAssignment::with('task')->where('enrolment_id', $e->id)->whereHas('task', fn ($q) => $q->where('status', 'published'))->orderByDesc('id')->get()
             ->map(fn ($a) => ['id' => $a->id, 'title' => $a->task->title, 'description' => $a->task->description, 'category' => $a->task->category, 'due_at' => $a->task->due_at,
                 'status' => $a->status, 'response' => $a->response, 'submitted_at' => $a->submitted_at, 'completed_at' => $a->completed_at, 'review_note' => $a->review_note,

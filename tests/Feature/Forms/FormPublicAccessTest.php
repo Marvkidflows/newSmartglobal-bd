@@ -28,10 +28,13 @@ class FormPublicAccessTest extends FormsTestCase
 
         $r = $this->getJson('/api/public/registration-forms')->assertOk();
 
-        $this->assertEqualsCanonicalizing(['open-now', 'soon'], array_column($r->json('data'), 'slug'));
+        // Investor-dashboard-only forms are SHOWN to visitors (flyer, benefits, requirements) but marked as applied for via the Investor Dashboard.
+        $this->assertEqualsCanonicalizing(['open-now', 'soon', 'investors-only'], array_column($r->json('data'), 'slug'));
+        $this->assertSame('investor_dashboard', collect($r->json('data'))->firstWhere('slug', 'investors-only')['apply_via']);
+        $this->assertSame('public', collect($r->json('data'))->firstWhere('slug', 'open-now')['apply_via']);
         $this->assertSame('open', collect($r->json('data'))->firstWhere('slug', 'open-now')['availability']);
         $this->assertSame('opens_soon', collect($r->json('data'))->firstWhere('slug', 'soon')['availability']);
-        $this->assertSame('open-now', $r->json('data.0.slug'), 'open forms are listed before forms that are only opening soon');
+        $this->assertNotSame('soon', $r->json('data.0.slug'), 'open forms are listed before forms that are only opening soon');
     }
 
     public function test_expired_forms_can_be_listed_when_management_chooses(): void
@@ -78,9 +81,15 @@ class FormPublicAccessTest extends FormsTestCase
         $this->publishedForm(['slug' => 'investors-only', 'visibility_public' => false, 'visibility_investor' => true]);
 
         foreach (['a-draft', 'a-pending', 'an-unpublished', 'a-disabled', 'investors-only', 'does-not-exist'] as $slug) {
-            $this->getJson("/api/public/registration-forms/$slug")->assertStatus(404);
+            if ($slug !== 'investors-only') {
+                $this->getJson("/api/public/registration-forms/$slug")->assertStatus(404);
+            }
             $this->post("/api/public/registration-forms/$slug/applications", ['answers' => $this->validAnswers()], ['Accept' => 'application/json'])->assertStatus(404);
         }
+        // An investor-only form is described publicly (so visitors can read it) but its questions are not served and it cannot be submitted.
+        $d = $this->getJson('/api/public/registration-forms/investors-only')->assertOk()->json('data');
+        $this->assertSame('investor_dashboard', $d['apply_via']);
+        $this->assertArrayNotHasKey('fields', $d);
         $this->assertSame(0, RegistrationFormSubmission::count());
     }
 

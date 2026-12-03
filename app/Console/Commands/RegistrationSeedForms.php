@@ -52,8 +52,10 @@ class RegistrationSeedForms extends Command
     // New 2027 flyers (3 Dec 2026) for Kids Future and Business Benefits: "Registration opens 01/12/2026 – 10/12/2026".
     private const RANKED_WINDOW = ['end' => '2026-12-10', 'closes' => '2026-12-11T00:00',
         'note' => 'Flyer (3 Dec 2026): "Registration opens 01/12/2026 – 10/12/2026". Opens 1 Dec 00:00, closes 11 Dec 00:00 (so 10 Dec is inclusive), Africa/Lagos.'];
-    private const RANKED_ELIGIBILITY = 'Open to members of the public and to ranked SSI investors. Investment range: $100 – $6,000. '
-        . 'Ranked investors apply from their Investor Dashboard; members of the public apply here and complete investor sign-up and KYC before investing.';
+    // Management directive (Dec 2026, "Final refinement" §2): the 2027 flyers say ranked SSI investors, so these forms are shown publicly but applied for
+    // only from the Investor Dashboard. The Registration Team can change this per form ("Show on the public website" / "Ranked investors only").
+    private const RANKED_ELIGIBILITY = 'Open to ranked SSI investors. Investment range: $100 – $6,000. '
+        . 'Log in to your Investor Dashboard to apply. Not an investor yet? Create an investor account and complete KYC first; you can apply once your account holds a rank.';
 
     private const WINDOW_NOTE = 'Flyer: "Registration window 1 – 15 December 2026". Default times (Management): opens 1 Dec 00:00, closes 16 Dec 00:00 (so 15 Dec is inclusive), Africa/Lagos. Editable by the Registration Team.';
 
@@ -76,6 +78,8 @@ class RegistrationSeedForms extends Command
                     if ($fill) { $forms->updateSettings($existing, $actor, $fill); }
                     $forms->audit($existing, 'proposed_questions_added', $actor, 'Proposed questions added by registration:seed-forms --fill-empty-drafts for Registration Team review.');
                     $this->info("filled   {$d['slug']} (draft had no questions; " . count($d['fields']) . ' proposed questions added)');
+                } elseif (! empty($d['management_hold']) && $this->hold($existing, $actor, $forms, $d['management_hold'])) {
+                    $this->info("held     {$d['slug']} (existing draft placed on Management hold — only Management can lift it)");
                 } else {
                     $this->line("exists   {$d['slug']} (left untouched)");
                 }
@@ -96,20 +100,37 @@ class RegistrationSeedForms extends Command
                 'window_start_date' => $d['window'] ? self::WINDOW[0] : null, 'window_end_date' => $d['window'] ? ($d['window_end'] ?? self::WINDOW[1]) : null,
                 'window_note' => $d['window'] ? ($d['window_note'] ?? self::WINDOW_NOTE) : null,
                 'timezone' => self::TZ, 'opens_at' => $d['window'] ? self::OPENS : null, 'closes_at' => $d['window'] ? ($d['closes'] ?? self::CLOSES) : null,
-                'visibility_public' => true, 'visibility_investor' => (bool) ($d['visibility_investor'] ?? false),
+                'visibility_public' => (bool) ($d['visibility_public'] ?? true), 'visibility_investor' => (bool) ($d['visibility_investor'] ?? false),
+                'configuration' => $d['configuration'] ?? null,
             ], fn ($v) => $v !== null));
 
             if ($d['fields']) { $forms->replaceFields($form, $actor, $d['fields']); }
             $forms->audit($form, 'seeded_draft', $actor, 'Created by registration:seed-forms as a draft awaiting Management decisions'
                 . ($d['category'] === 'programme' ? '; its questions are a PROPOSAL for Registration Team review.' : '.'));
             $made++;
+            if (! empty($d['management_hold'])) { $this->hold($form, $actor, $forms, $d['management_hold']); }
             $this->info("created  {$d['slug']} (draft" . ($flyerId ? ', flyer attached' : ', no flyer') . ', ' . count($d['fields']) . ' questions)');
         }
 
         $this->newLine();
         $this->info("Done: {$made} created. All forms are DRAFTS — none is published or open to applicants.");
-        $this->line('Next: the Registration Team reviews each form (questions, review criteria, responsible department), submits it for approval, and Management publishes it.');
+        $this->line('Next: the Registration Team reviews each form (questions, requirements, review criteria, responsible department) and publishes it from the Forms page.');
         return self::SUCCESS;
+    }
+
+    /**
+     * Management hold (directive item 8): the form is SUSPENDED as a draft, so no Registration Team member can submit, publish or switch it on until
+     * Management lifts the suspension in the form editor. Applied once: never to a published form, and never again after Management lifted it.
+     */
+    private function hold(RegistrationForm $form, User $actor, FormDefinitionService $forms, string $reason): bool
+    {
+        if ($form->isSuspended() || $form->status === 'published'
+            || \App\Models\RegistrationFormEvent::where('form_id', $form->id)->where('type', 'suspension_lifted')->exists()) {
+            return false;
+        }
+        $form->forceFill(['suspended_at' => now(), 'suspended_by' => $actor->id, 'suspension_reason' => $reason])->save();
+        $forms->audit($form, 'suspended', $actor, $reason, ['was' => $form->status, 'management_hold' => true, 'source' => 'registration:seed-forms']);
+        return true;
     }
 
     private function definitions(): array
@@ -125,9 +146,10 @@ class RegistrationSeedForms extends Command
             $programme(['slug' => 'ssi-kids-future-project', 'title' => 'SSI Kids Future Project', 'programme_name' => 'SSI Kids Future Project', 'flyer_sha' => 'c061acc064adbd37',
                 'description' => 'A unique initiative to support the education and bright future of our young ones through investments in their growth and development.',
                 'purpose' => 'As printed on the 2027 flyer: support the education and bright future of young ones through investments in their growth and development. Investment range $100 – $6,000.',
-                'target_audience' => 'Flyer (3 Dec 2026): "Open to only ranked investors", "Register via your Investor Dashboard". Management decision (3 Dec 2026): open to the public AND ranked investors; '
-                    . 'public applicants complete investor sign-up + KYC before investing. The applicant is the parent/guardian; no child identity data is collected.',
-                'eligibility_notes' => 'Parents and guardians. ' . self::RANKED_ELIGIBILITY, 'visibility_investor' => true,
+                'target_audience' => 'Flyer (3 Dec 2026): "Open to only ranked investors", "Register via your Investor Dashboard". Management directive (Dec 2026): shown on the public website, '
+                    . 'applied for from the Investor Dashboard by ranked investors. The applicant is the parent/guardian; no child identity data is collected.',
+                'eligibility_notes' => 'Parents and guardians. ' . self::RANKED_ELIGIBILITY, 'visibility_investor' => true, 'visibility_public' => false,
+                'configuration' => ['investor_rank_required' => true, 'not_eligible' => 'Investors without a rank, and members of the public without an SSI investor account.'],
                 'window_end' => self::RANKED_WINDOW['end'], 'closes' => self::RANKED_WINDOW['closes'], 'window_note' => self::RANKED_WINDOW['note'],
                 'instructions' => self::PROPOSED, 'fields' => $this->programmeFields('kids')]),
             $programme(['slug' => 'ssi-family-benefits-project', 'title' => 'SSI Family Benefits Project', 'programme_name' => 'SSI Family Benefits Project', 'flyer_sha' => '5ebbc15ea2aa8724',
@@ -139,9 +161,10 @@ class RegistrationSeedForms extends Command
             $programme(['slug' => 'ssi-business-benefits-project', 'title' => 'SSI Business Benefits Project', 'programme_name' => 'SSI Business Benefits Project', 'flyer_sha' => '657de3786a4dbb70',
                 'description' => 'Designed to support entrepreneurs, small and medium businesses, and aspiring business owners.',
                 'purpose' => 'As printed on the 2027 flyer: support entrepreneurs, small and medium businesses, and aspiring business owners. Investment range $100 – $6,000.',
-                'target_audience' => 'Flyer (3 Dec 2026): "Registration is exclusively for ranked SSI investors", "Register via your Investor Dashboard". Management decision (3 Dec 2026): open to the public AND ranked investors; '
-                    . 'public applicants complete investor sign-up + KYC before investing.',
-                'eligibility_notes' => 'Entrepreneurs, small and medium businesses, and aspiring business owners. ' . self::RANKED_ELIGIBILITY, 'visibility_investor' => true,
+                'target_audience' => 'Flyer (3 Dec 2026): "Registration is exclusively for ranked SSI investors", "Register via your Investor Dashboard". Management directive (Dec 2026): shown on the public website, '
+                    . 'applied for from the Investor Dashboard by ranked investors.',
+                'eligibility_notes' => 'Entrepreneurs, small and medium businesses, and aspiring business owners. ' . self::RANKED_ELIGIBILITY, 'visibility_investor' => true, 'visibility_public' => false,
+                'configuration' => ['investor_rank_required' => true, 'not_eligible' => 'Investors without a rank, and members of the public without an SSI investor account.'],
                 'window_end' => self::RANKED_WINDOW['end'], 'closes' => self::RANKED_WINDOW['closes'], 'window_note' => self::RANKED_WINDOW['note'],
                 'instructions' => self::PROPOSED, 'fields' => $this->programmeFields('business')]),
             $programme(['slug' => 'ssi-education-scholarship-project', 'title' => 'SSI Education & Scholarship Project', 'programme_name' => 'SSI Education & Scholarship Project', 'flyer_sha' => '89b8fafe6c1bb5bc',
@@ -153,7 +176,8 @@ class RegistrationSeedForms extends Command
                 'description' => 'Designed to support health and well-being through practical tasks and healthcare benefits.',
                 'purpose' => 'Support health and well-being through practical tasks and healthcare benefits (the flyer text is partly garbled; wording to be confirmed by Management).',
                 'target_audience' => 'Not stated on the flyer. HOLD (Management, Dec 2026): stays unpublished until Management and the Registration Team confirm (1) who qualifies, (2) whether it is limited to SSI investors or their families, (3) required supporting documents, (4) the responsible department. No medical information is collected at the initial stage.',
-                'instructions' => self::PROPOSED, 'fields' => $this->programmeFields('healthcare')]),
+                'instructions' => self::PROPOSED, 'fields' => $this->programmeFields('healthcare'),
+                'management_hold' => 'Held until Management confirms who is eligible, the audience, the required documents and the responsible department.']),
         ];
     }
 

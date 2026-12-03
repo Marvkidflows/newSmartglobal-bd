@@ -30,7 +30,8 @@ class FormDefinitionService
     private const MULTILINE = ['description', 'purpose', 'target_audience', 'eligibility_notes', 'review_criteria', 'instructions', 'confirmation_message'];
     private const MAXLEN = ['window_note' => 255, 'title' => 160, 'programme_name' => 160, 'responsible_department' => 160];
     /** What a lead/admin may change on a form that is LIVE. Everything else needs the form to be unpublished first. */
-    public const PUBLISHED_EDITABLE = ['description', 'instructions', 'confirmation_message', 'opens_at', 'closes_at', 'timezone', 'flyer_media_id', 'banner_media_id', 'visibility_public', 'visibility_investor'];
+    public const PUBLISHED_EDITABLE = ['description', 'instructions', 'confirmation_message', 'opens_at', 'closes_at', 'timezone', 'flyer_media_id', 'banner_media_id', 'visibility_public', 'visibility_investor',
+        'eligibility_notes', 'responsible_department', 'review_criteria', 'window_note', 'configuration'];
 
     public function __construct(private FormNotifier $notifier) {}
 
@@ -40,6 +41,9 @@ class FormDefinitionService
     {
         FormPermissions::authorize($actor, 'edit_forms');
         $settings = $this->normaliseSettings($data, true, null);
+        if (array_key_exists('configuration', $data)) {
+            $settings['configuration'] = $this->normaliseConfiguration($data['configuration']);
+        }
 
         $title = $settings['title'] ?? '';
         if ($title === '') {
@@ -64,6 +68,9 @@ class FormDefinitionService
     public function updateSettings(RegistrationForm $form, User $actor, array $data): RegistrationForm
     {
         $settings = $this->normaliseSettings($data, false, $form->timezone);
+        if (array_key_exists('configuration', $data)) {
+            $settings['configuration'] = $this->normaliseConfiguration($data['configuration'], is_array($form->configuration) ? $form->configuration : []);
+        }
 
         $this->assertNotArchived($form);
         if ($form->status === 'pending_approval') {
@@ -83,7 +90,8 @@ class FormDefinitionService
         $changed = [];
         foreach ($settings as $k => $v) {
             $current = $form->{$k};
-            $same = $current instanceof \DateTimeInterface ? ($v !== null && $current->getTimestamp() === Carbon::parse($v)->getTimestamp()) : $current === $v;
+            $same = $current instanceof \DateTimeInterface ? ($v !== null && $current->getTimestamp() === Carbon::parse($v)->getTimestamp())
+                : (is_array($v) || is_array($current) ? json_encode($current) === json_encode($v) : $current === $v);
             if (! $same) {
                 $changed[] = $k;
             }
@@ -95,8 +103,8 @@ class FormDefinitionService
                 abort(409, 'This form is live. To change ' . implode(', ', $blocked) . ' unpublish it first.');
             }
         }
-        if ($live && array_intersect($changed, ['visibility_public', 'visibility_investor']) !== [] && $actor->role !== 'admin') {
-            abort(403, 'Who can see a live form is changed by Management. Unpublish the form, change the audience, then submit it for approval again.');
+        if ($live && array_intersect($changed, ['visibility_public', 'visibility_investor', 'configuration']) !== [] && ! FormPermissions::can($actor, 'publish')) {
+            abort(403, 'Who can apply to a live form is changed by someone who can publish forms.');
         }
         if ($changed === []) {
             return $form->fresh(['fields', 'flyer', 'banner']);
@@ -153,6 +161,7 @@ class FormDefinitionService
                 'visibility_public' => $source->visibility_public, 'visibility_investor' => $source->visibility_investor,
                 'status' => 'draft', 'version' => 0, 'enabled' => true, 'opens_at' => null, 'closes_at' => null, 'timezone' => $source->timezone,
                 'window_start_date' => $source->window_start_date, 'window_end_date' => $source->window_end_date, 'window_note' => $source->window_note,
+                'configuration' => $source->configuration,
                 'created_by' => $actor->id, 'updated_by' => $actor->id,
             ]);
             foreach ($source->fields as $f) {
@@ -177,6 +186,9 @@ class FormDefinitionService
             if (trim((string) $form->{$col}) === '') {
                 $problems[] = "The $label must be filled in for the approver.";
             }
+        }
+        if ($form->requirementConfig()['investor_rank_required'] && ! $form->visibility_investor) {
+            $problems[] = 'This form is for ranked SSI investors only, so tick "Investors apply from the Investor Dashboard".';
         }
         if (! $form->visibility_public && ! $form->visibility_investor) {
             $problems[] = 'Choose where the form is shown: the public website, the investor dashboard, or both.';
@@ -210,6 +222,7 @@ class FormDefinitionService
     public function submitForApproval(RegistrationForm $form, User $actor, ?array $review = null): RegistrationForm
     {
         FormPermissions::authorize($actor, 'submit_for_approval');
+        $this->assertNotSuspendedFor($form, $actor);
         if (! in_array($form->status, ['draft', 'unpublished'], true)) {
             abort(409, 'Only a draft or unpublished form can be submitted for approval.');
         }
@@ -223,30 +236,39 @@ class FormDefinitionService
         return $form->fresh(['fields', 'flyer', 'banner']);
     }
 
-    /** Approve and publish. Management (admin) may also publish a draft/unpublished form directly. */
-    public function publish(RegistrationForm $form, User $actor, ?string $note = null): RegistrationForm
+    /**
+     * Publish a form (Management directive, Dec 2026: the Registration Team publishes directly; no separate Management approval is required).
+     * Allowed from draft, unpublished or pending_approval (the optional "ask Management first" route) by anyone with the publish ability
+     * (every Registration Officer and Lead + Management). For forms that need the Registration Team review (config forms.team_review), a Registration
+     * Team publisher confirms the checklist in the same step ($review), or it was recorded when the form was sent to Management. Management
+     * may publish without it: recorded as an override in the audit trail. A form suspended by Management cannot be published by the team.
+     */
+    public function publish(RegistrationForm $form, User $actor, ?string $note = null, ?array $review = null): RegistrationForm
     {
-        FormPermissions::authorize($actor, 'publish', 'Publishing a form needs approval authority.');
-
-        $direct = false;
-        if ($form->status === 'pending_approval') {
-            if ($form->submitted_for_approval_by === $actor->id && $actor->role !== 'admin') {
-                abort(403, 'You cannot approve a form you submitted yourself.');
-            }
-        } elseif (in_array($form->status, ['draft', 'unpublished'], true) && $actor->role === 'admin') {
-            if ($this->requiresTeamReview($form)) {
-                abort(409, 'This form must be reviewed and submitted for approval by the Registration Team before Management can publish it.');
-            }
-            $direct = true;
-        } else {
-            abort(409, 'This form is not waiting for approval.');
+        FormPermissions::authorize($actor, 'publish', 'You do not have permission to publish forms.');
+        $this->assertNotArchived($form);
+        $this->assertNotSuspendedFor($form, $actor);
+        if (! in_array($form->status, ['draft', 'unpublished', 'pending_approval'], true)) {
+            abort(409, $form->status === 'published' ? 'This form is already published.' : 'This form cannot be published from its current state.');
         }
         $this->assertReady($form);
-        if ($this->requiresTeamReview($form) && $this->teamReview($form) === null) {
-            abort(409, 'No Registration Team review is recorded for this submission. Return it to the Registration Team to complete the review.');
-        }
 
-        return DB::transaction(function () use ($form, $actor, $note, $direct) {
+        $management = $actor->role === 'admin';
+        $meta = ['direct' => $form->status !== 'pending_approval'];
+        if ($this->requiresTeamReview($form)) {
+            if (! $management && $review !== null) {
+                $meta['team_review'] = $this->validatedTeamReview($actor, $review);
+            } elseif ($form->status === 'pending_approval' && $this->teamReview($form) !== null) {
+                $meta['team_review_recorded_at_submission'] = true;
+            } elseif ($management) {
+                $meta['management_override'] = true;   // published by Management without a Registration Team review
+            } else {
+                throw ValidationException::withMessages(['review' => 'Complete the Registration Team review checklist to publish this form.']);
+            }
+        }
+        $wasPending = $form->status === 'pending_approval';
+
+        return DB::transaction(function () use ($form, $actor, $note, $meta, $management, $wasPending) {
             $version = $form->version + 1;
             $form->update([
                 'status' => 'published', 'version' => $version, 'enabled' => true, 'published_at' => now(), 'unpublished_at' => null,
@@ -257,11 +279,65 @@ class FormDefinitionService
                 'form_id' => $form->id, 'version' => $version, 'published_by' => $actor->id, 'published_at' => now(), 'created_at' => now(),
                 'snapshot' => $this->snapshot($form),
             ]);
-            $this->audit($form, 'published', $actor, $this->cleanReason($note), ['version' => $version, 'direct' => $direct]);
-            $this->notifier->formDecision($form, true);
+            $this->audit($form, 'published', $actor, $this->cleanReason($note), ['version' => $version] + $meta);
+            if ($wasPending) {
+                $this->notifier->formDecision($form, true);
+            }
+            if (! $management) {
+                $this->notifier->formPublishedByTeam($form, $actor);   // Management oversight: every active admin is told
+            }
 
             return $form->fresh(['fields', 'flyer', 'banner']);
         });
+    }
+
+    // ── Management suspension / override ───────────────────────────────────────────────────────────────────────────────────────────
+
+    /** Management only. Takes the form offline at once (a live form becomes unpublished) and locks publishing until Management lifts it. */
+    public function suspend(RegistrationForm $form, User $actor, string $reason): RegistrationForm
+    {
+        FormPermissions::authorize($actor, 'suspend_forms', 'Only Management can suspend a form.');
+        $this->assertNotArchived($form);
+        if ($form->isSuspended()) {
+            abort(409, 'This form is already suspended.');
+        }
+        $reason = $this->requireReason($reason);
+
+        return DB::transaction(function () use ($form, $actor, $reason) {
+            $was = $form->status;
+            $update = ['suspended_at' => now(), 'suspended_by' => $actor->id, 'suspension_reason' => $reason, 'updated_by' => $actor->id];
+            if ($was === 'published') {
+                $update += ['status' => 'unpublished', 'unpublished_at' => now()];
+            } elseif ($was === 'pending_approval') {
+                $update += ['status' => 'draft'];
+            }
+            $form->update($update);
+            $this->audit($form, 'suspended', $actor, $reason, ['was' => $was]);
+            $this->notifier->formSuspended($form, $actor, $reason, true);
+
+            return $form->fresh(['fields', 'flyer', 'banner']);
+        });
+    }
+
+    /** Management only. The form stays offline (unpublished/draft); the Registration Team may publish it again afterwards. */
+    public function liftSuspension(RegistrationForm $form, User $actor, ?string $reason = null): RegistrationForm
+    {
+        FormPermissions::authorize($actor, 'suspend_forms', 'Only Management can lift a suspension.');
+        if (! $form->isSuspended()) {
+            abort(409, 'This form is not suspended.');
+        }
+        $form->update(['suspended_at' => null, 'suspended_by' => null, 'suspension_reason' => null, 'updated_by' => $actor->id]);
+        $this->audit($form, 'suspension_lifted', $actor, $this->cleanReason($reason));
+        $this->notifier->formSuspended($form, $actor, (string) $this->cleanReason($reason), false);
+
+        return $form->fresh(['fields', 'flyer', 'banner']);
+    }
+
+    private function assertNotSuspendedFor(RegistrationForm $form, User $actor): void
+    {
+        if ($form->isSuspended() && $actor->role !== 'admin') {
+            abort(409, 'Management has suspended this form' . ($form->suspension_reason ? ' (' . $form->suspension_reason . ')' : '') . '. Only Management can lift the suspension.');
+        }
     }
 
     public function rejectPublication(RegistrationForm $form, User $actor, string $reason): RegistrationForm
@@ -310,6 +386,9 @@ class FormDefinitionService
     {
         FormPermissions::authorize($actor, 'toggle_enabled');
         $this->assertNotArchived($form);
+        if ($enabled) {
+            $this->assertNotSuspendedFor($form, $actor);
+        }
         $reason = $enabled ? $this->cleanReason($reason) : $this->requireReason((string) $reason);
 
         if ((bool) $form->enabled === $enabled) {
@@ -381,9 +460,18 @@ class FormDefinitionService
         if (! in_array($form->status, ['pending_approval', 'published'], true)) {
             return null;
         }
-        $e = RegistrationFormEvent::where('form_id', $form->id)->where('type', 'submitted_for_approval')->latest('id')->first();
-        $r = $e?->meta['team_review'] ?? null;
-        return $r ? $r + ['by' => $e->actor_name, 'role' => $e->actor_role, 'at' => optional($e->created_at)->toIso8601String()] : null;
+        // The review is recorded either when the team publishes directly ('published') or when it asks Management first ('submitted_for_approval').
+        // Only the CURRENT cycle counts: nothing before the most recent return to draft / unpublish / rejection / question change.
+        $cycleStart = (int) RegistrationFormEvent::where('form_id', $form->id)
+            ->whereIn('type', ['returned_to_draft', 'unpublished', 'publication_rejected', 'fields_updated', 'suspended'])->max('id');
+        $events = RegistrationFormEvent::where('form_id', $form->id)->where('id', '>', $cycleStart)
+            ->whereIn('type', ['submitted_for_approval', 'published'])->orderByDesc('id')->get();
+        foreach ($events as $e) {
+            if ($r = ($e->meta['team_review'] ?? null)) {
+                return $r + ['by' => $e->actor_name, 'role' => $e->actor_role, 'at' => optional($e->created_at)->toIso8601String()];
+            }
+        }
+        return null;
     }
 
     /** Staff payload: what the review asks, and what was confirmed. */
@@ -395,7 +483,7 @@ class FormDefinitionService
     private function validatedTeamReview(User $actor, ?array $review): array
     {
         if (! in_array($actor->role, (array) config('forms.team_review.reviewer_roles', []), true)) {
-            abort(403, 'This form must be reviewed and submitted by the Registration Team. Management approves and publishes it afterwards.');
+            abort(403, 'The Registration Team review checklist is completed by a Registration Team member. Management can publish without it (recorded as an override).');
         }
         $items = array_keys((array) config('forms.team_review.items', []));
         $confirmed = array_values(array_filter($items, fn ($k) => filter_var($review['confirmations'][$k] ?? false, FILTER_VALIDATE_BOOLEAN)));
@@ -425,6 +513,7 @@ class FormDefinitionService
             'opens_at' => optional($form->opens_at)->toIso8601String(), 'closes_at' => optional($form->closes_at)->toIso8601String(), 'timezone' => $form->timezone,
             'visibility_public' => (bool) $form->visibility_public, 'visibility_investor' => (bool) $form->visibility_investor,
             'review' => $form->only(['purpose', 'target_audience', 'eligibility_notes', 'responsible_department', 'review_criteria']),
+            'configuration' => $form->requirementConfig(),
             'fields' => $form->fields->map(fn (RegistrationFormField $f) => $f->definition())->values()->all(),
         ];
     }
@@ -554,6 +643,78 @@ class FormDefinitionService
         }
         if (isset($out['opens_at'], $out['closes_at'])) {
             $this->assertDates($out['opens_at'], $out['closes_at']);
+        }
+
+        return $out;
+    }
+
+    /** Validate the per-form requirements configuration (config forms.configuration). Unknown keys are dropped; merged over $current. */
+    public function normaliseConfiguration(mixed $in, array $current = []): array
+    {
+        if (! is_array($in)) {
+            throw ValidationException::withMessages(['configuration' => 'Invalid configuration.']);
+        }
+        $cfg = (array) config('forms.configuration');
+        $out = $current;
+
+        foreach (array_keys((array) ($cfg['text_keys'] ?? [])) as $k) {
+            if (array_key_exists($k, $in)) {
+                $t = FormRuntime::text((string) ($in[$k] ?? ''), true);
+                $out[$k] = $t === '' ? null : mb_substr($t, 0, 5000);
+            }
+        }
+        if (array_key_exists('public_listing', $in)) {
+            $out['public_listing'] = (bool) filter_var($in['public_listing'], FILTER_VALIDATE_BOOLEAN);
+        }
+        if (array_key_exists('investor_rank_required', $in)) {
+            $out['investor_rank_required'] = (bool) filter_var($in['investor_rank_required'], FILTER_VALIDATE_BOOLEAN);
+        }
+        if (array_key_exists('minimum_rank_level', $in)) {
+            $lvl = ($in['minimum_rank_level'] === null || $in['minimum_rank_level'] === '') ? null : (int) $in['minimum_rank_level'];
+            if ($lvl !== null && ! \App\Models\InvestorRank::where('level', $lvl)->exists()) {
+                throw ValidationException::withMessages(['configuration.minimum_rank_level' => 'Choose one of the SSI ranks.']);
+            }
+            $out['minimum_rank_level'] = $lvl;
+        }
+        if (array_key_exists('assignment_rule', $in)) {
+            $rule = (string) $in['assignment_rule'];
+            if (! array_key_exists($rule, (array) ($cfg['assignment_rules'] ?? []))) {
+                throw ValidationException::withMessages(['configuration.assignment_rule' => 'Choose a valid assignment rule.']);
+            }
+            $out['assignment_rule'] = $rule;
+        }
+        if (array_key_exists('assign_to_user_id', $in)) {
+            $out['assign_to_user_id'] = ($in['assign_to_user_id'] === null || $in['assign_to_user_id'] === '') ? null : (int) $in['assign_to_user_id'];
+        }
+        if (($out['assignment_rule'] ?? 'manual') === 'specific') {
+            $ok = ! empty($out['assign_to_user_id']) && User::whereKey($out['assign_to_user_id'])
+                ->whereIn('role', ['registration_member', 'registration_lead', 'admin'])->where('status', 'active')->exists();
+            if (! $ok) {
+                throw ValidationException::withMessages(['configuration.assign_to_user_id' => 'Choose an active Registration Team officer to receive every new application.']);
+            }
+        }
+        if (array_key_exists('scoring', $in)) {
+            $rows = [];
+            foreach ((array) $in['scoring'] as $i => $row) {
+                $name = FormRuntime::text((string) ($row['criterion'] ?? ''), false);
+                if ($name === '') { continue; }
+                $max = (int) ($row['max_points'] ?? 0);
+                if ($max < 1 || $max > 100) {
+                    throw ValidationException::withMessages(["configuration.scoring.$i.max_points" => 'Points must be between 1 and 100.']);
+                }
+                $rows[] = ['criterion' => mb_substr($name, 0, 200), 'max_points' => $max];
+            }
+            if (count($rows) > (int) ($cfg['max_scoring_criteria'] ?? 20)) {
+                throw ValidationException::withMessages(['configuration.scoring' => 'Too many scoring criteria.']);
+            }
+            $out['scoring'] = $rows;
+        }
+        if (array_key_exists('notifications', $in) && is_array($in['notifications'])) {
+            foreach (array_keys((array) ($cfg['defaults']['notifications'] ?? [])) as $k) {
+                if (array_key_exists($k, $in['notifications'])) {
+                    $out['notifications'][$k] = (bool) filter_var($in['notifications'][$k], FILTER_VALIDATE_BOOLEAN);
+                }
+            }
         }
 
         return $out;

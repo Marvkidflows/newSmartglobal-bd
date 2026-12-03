@@ -19,11 +19,20 @@ abstract class ProgrammeTestCase extends TestCase
 
     protected User $member, $lead, $admin, $financial, $investor;
     protected ProgrammeService $svc;
+    protected bool $keepSeededDailyTasks = false;
 
     protected function setUp(): void
     {
         parent::setUp();
         $this->seed(ProgrammeCatalogSeeder::class);
+        // The seeder pre-configures daily tasks for Kids Future and Business Benefits. Tests about other features start with them OFF so task
+        // counts stay exact; daily-task tests switch them on explicitly (see DailyTaskAutomationTest / ProgrammeDailyTasksAndNeedsTest).
+        if (! $this->keepSeededDailyTasks) {
+            foreach (\App\Models\Programme\ProgrammeSetting::all() as $st) {
+                $f = is_array($st->features) ? $st->features : [];
+                if (isset($f['daily_tasks'])) { $f['daily_tasks']['enabled'] = false; $st->forceFill(['features' => $f])->save(); }
+            }
+        }
         $this->svc = app(ProgrammeService::class);
         $this->member    = User::factory()->create(['role' => 'registration_member', 'status' => 'active']);
         $this->lead      = User::factory()->create(['role' => 'registration_lead', 'status' => 'active']);

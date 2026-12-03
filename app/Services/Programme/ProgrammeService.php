@@ -71,6 +71,10 @@ class ProgrammeService
             $this->log($e, 'status_' . $to, 'Application status changed to ' . str_replace('_', ' ', $to), 'staff');
             $this->notify($e, 'status_changed', 'Application update', 'Your application status is now: ' . str_replace('_', ' ', $to) . '.');
             $this->audit($actor, 'enrolment.status', $e->programme_key, 'enrolment', $e->id, ['from' => $from, 'to' => $to]);
+            if ($to === 'approved') {
+                // A newly approved participant gets today's daily tasks straight away (no command, no waiting for tonight's run).
+                \Illuminate\Support\Facades\DB::afterCommit(fn () => $this->ensureTodaysDailyTasks($e->programme_key, $e->id));
+            }
             return $e->fresh();
         });
     }
@@ -190,7 +194,7 @@ class ProgrammeService
      * date is skipped, and assignments use firstOrCreate. Task wording comes from the settings, never from code.
      * @return array{created:int, assigned:int}
      */
-    public function createDailyTasks(string $key, \Carbon\CarbonInterface $date): array
+    public function createDailyTasks(string $key, \Carbon\CarbonInterface $date, ?int $onlyEnrolmentId = null): array
     {
         $cfg = (array) (($this->setting($key)->features ?? [])['daily_tasks'] ?? []);
         if (empty($cfg['enabled'])) {
@@ -200,8 +204,9 @@ class ProgrammeService
         $slots = array_values(array_filter((array) ($cfg['slots'] ?? self::DAILY_SLOTS), fn ($t) => is_string($t) && preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $t)));
         $title = trim((string) ($cfg['title'] ?? '')) ?: 'Daily task';
         $day = \Carbon\Carbon::parse($date->format('Y-m-d'), $tz);
-        $enrolments = ProgrammeEnrolment::where('programme_key', $key)->where('status', 'approved')->pluck('id');
-        $created = 0; $assigned = 0;
+        $enrolments = ProgrammeEnrolment::where('programme_key', $key)->where('status', 'approved')
+            ->when($onlyEnrolmentId !== null, fn ($q) => $q->whereKey($onlyEnrolmentId))->pluck('id');
+        $created = 0; $assigned = 0; $newFor = [];
 
         foreach ($slots as $n => $slot) {
             $due = $day->copy()->setTimeFromTimeString($slot)->utc();
@@ -213,10 +218,31 @@ class ProgrammeService
             if ($task->wasRecentlyCreated) { $created++; }
             foreach ($enrolments as $eid) {
                 $a = ProgrammeTaskAssignment::firstOrCreate(['task_id' => $task->id, 'enrolment_id' => $eid], ['status' => 'assigned']);
-                if ($a->wasRecentlyCreated) { $assigned++; }
+                if ($a->wasRecentlyCreated) { $assigned++; $newFor[$eid] = ($newFor[$eid] ?? 0) + 1; }
+            }
+        }
+
+        // One "tasks are ready" notification per participant per day (only when they actually received new tasks — never a duplicate).
+        foreach ($newFor as $eid => $n) {
+            if ($e = ProgrammeEnrolment::find($eid)) {
+                $this->notify($e, 'daily_tasks', "Today's tasks are ready", $n . ' task' . ($n === 1 ? '' : 's') . ' for ' . $day->format('D j M') . ' are on your Daily Tasks tab.');
             }
         }
 
         return ['created' => $created, 'assigned' => $assigned];
+    }
+
+    /**
+     * Make sure TODAY's daily tasks exist for one approved participant (or a whole programme). Called automatically — when a participant is
+     * approved, when they open their dashboard, and every night by the scheduler — so nobody ever has to run a command. Never throws.
+     */
+    public function ensureTodaysDailyTasks(string $key, ?int $onlyEnrolmentId = null): array
+    {
+        try {
+            return $this->createDailyTasks($key, now('Africa/Lagos'), $onlyEnrolmentId);
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Daily task generation failed', ['programme' => $key, 'error' => class_basename($e)]);
+            return ['created' => 0, 'assigned' => 0];
+        }
     }
 }

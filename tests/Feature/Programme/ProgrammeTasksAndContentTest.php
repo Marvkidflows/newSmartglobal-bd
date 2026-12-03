@@ -124,7 +124,8 @@ class ProgrammeTasksAndContentTest extends ProgrammeTestCase
     public function test_registration_window_is_configurable_data_not_code(): void
     {
         $e = $this->enrol('k@example.test', 'kids_future');
-        $this->assertSame('2026-12-01', substr($this->asParticipant($e)->getJson($this->url($e))->json('programme.registration_opens_at'), 0, 10));   // seeded data
+        $opens = \Carbon\Carbon::parse($this->asParticipant($e)->getJson($this->url($e))->json('programme.registration_opens_at'));
+        $this->assertSame('2026-12-01 00:00', $opens->setTimezone('Africa/Lagos')->format('Y-m-d H:i'));   // seeded data, Lagos time
         $this->asStaff($this->lead)->putJson('/api/programmes/staff/settings/kids_future', ['registration_opens_at' => '2027-12-01 00:00:00', 'registration_closes_at' => '2027-12-15 00:00:00'])->assertOk();
         $this->assertSame('2027-12-01', substr($this->asParticipant($e)->getJson($this->url($e))->json('programme.registration_opens_at'), 0, 10));
         $this->asStaff($this->member)->putJson('/api/programmes/staff/settings/kids_future', ['overview' => 'x'])->assertForbidden();

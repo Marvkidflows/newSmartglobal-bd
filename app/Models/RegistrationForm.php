@@ -19,6 +19,7 @@ class RegistrationForm extends Model
         'enabled' => 'boolean', 'visibility_public' => 'boolean', 'visibility_investor' => 'boolean',
         'version' => 'integer',
         'submitted_for_approval_at' => 'datetime', 'approved_at' => 'datetime', 'published_at' => 'datetime', 'unpublished_at' => 'datetime',
+        'configuration' => 'array', 'suspended_at' => 'datetime',
     ];
 
     public function fields(): HasMany { return $this->hasMany(RegistrationFormField::class, 'form_id')->orderBy('sort_order')->orderBy('id'); }
@@ -35,9 +36,75 @@ class RegistrationForm extends Model
      */
     public function isArchived(): bool { return $this->status === 'archived'; }
 
+    /**
+     * Three SEPARATE settings (Management, 3 Dec 2026):
+     *   listedPublicly()            the card, flyer, description, benefits and requirements are shown on the public website
+     *                               (configuration.public_listing, default true) — independent of who may apply;
+     *   acceptsPublicApplications() members of the public apply without an investor login (visibility_public) — ALWAYS false when the form is
+     *                               "Ranked SSI investors only", whatever the checkbox says, so a ranked-only form can never take a public application;
+     *   visibility_investor         investors apply from the Investor Dashboard (rank rule checked there).
+     */
+    public function listedPublicly(): bool
+    {
+        return (bool) ($this->requirementConfig()['public_listing'] ?? true) && ($this->visibility_public || $this->visibility_investor);
+    }
+
+    public function acceptsPublicApplications(): bool
+    {
+        return (bool) $this->visibility_public && ! $this->requirementConfig()['investor_rank_required'];
+    }
+
+    /** Suspended by Management: offline, and the Registration Team cannot put it back online until Management lifts the suspension. */
+    public function isSuspended(): bool { return $this->suspended_at !== null; }
+
+    /**
+     * The form's own requirements configuration (set by the Registration Team) over the defaults in config/forms.php. Nothing programme-specific
+     * is hard-coded: a form that never saved "Ranked investors only" falls back to the legacy config list forms.ranked_investor_forms.
+     */
+    /**
+     * Rank rule for Investor Dashboard applications, checked against SSI's real ranking system (Dec 2026 verification):
+     *   - the investor must HOLD a rank (users.investor_rank_id), AND
+     *   - that rank must be officially ACTIVE (users.rank_status = 'active'): a suspended or revoked rank keeps investor_rank_id in the
+     *     database (RankStatusService only changes rank_status), so investor_rank_id alone is NOT enough, AND
+     *   - if the form sets a minimum rank (configuration.minimum_rank_level, e.g. 3 = Gold), the rank's level must be at least that.
+     * @return array{investor_eligible:bool, requires_rank:bool, ineligible_reason?:?string, minimum_rank?:?string}
+     */
+    public function rankEligibility(?User $user): array
+    {
+        $cfg = $this->requirementConfig();
+        if (! $cfg['investor_rank_required']) {
+            return ['investor_eligible' => true, 'requires_rank' => false];
+        }
+        $min = isset($cfg['minimum_rank_level']) && $cfg['minimum_rank_level'] !== null ? (int) $cfg['minimum_rank_level'] : null;
+        $minName = $min ? (InvestorRank::where('level', $min)->value('name') ?? ('level ' . $min)) : null;
+        $rank = $user && $user->investor_rank_id ? InvestorRank::find($user->investor_rank_id) : null;
+
+        $reason = null;
+        if (! $rank) {
+            $reason = 'This programme is for ranked SSI investors, and your account does not hold a rank yet.';
+        } elseif (($user->rank_status ?? 'active') !== 'active') {
+            $reason = 'This programme is for ranked SSI investors, and your rank is currently ' . $user->rank_status . '.';
+        } elseif ($min !== null && (int) $rank->level < $min) {
+            $reason = "This programme is for SSI investors ranked {$minName} or above. Your current rank is {$rank->name}.";
+        }
+
+        return ['investor_eligible' => $reason === null, 'requires_rank' => true, 'ineligible_reason' => $reason, 'minimum_rank' => $minName];
+    }
+
+    public function requirementConfig(): array
+    {
+        $own = is_array($this->configuration) ? $this->configuration : [];
+        $out = array_replace_recursive((array) config('forms.configuration.defaults', []), $own);
+        if (! array_key_exists('investor_rank_required', $own)) {
+            $out['investor_rank_required'] = in_array($this->slug, (array) config('forms.ranked_investor_forms', []), true);
+        }
+        $out['investor_rank_required'] = (bool) $out['investor_rank_required'];
+        return $out;
+    }
+
     public function availability(?CarbonInterface $now = null): string
     {
-        if ($this->status !== 'published' || ! $this->enabled) {
+        if ($this->status !== 'published' || ! $this->enabled || $this->suspended_at !== null) {
             return 'unavailable';
         }
         $now ??= now();
@@ -56,7 +123,7 @@ class RegistrationForm extends Model
         if ($this->availability($now) !== 'open') {
             return false;
         }
-        return $audience === 'investor' ? (bool) $this->visibility_investor : (bool) $this->visibility_public;
+        return $audience === 'investor' ? (bool) $this->visibility_investor : $this->acceptsPublicApplications();
     }
 
     /** Registration records are retained for audit: they are never hard-deleted. Archive the form instead. */

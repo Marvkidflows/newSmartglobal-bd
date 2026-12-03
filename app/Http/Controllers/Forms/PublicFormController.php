@@ -20,10 +20,24 @@ class PublicFormController extends Controller
 
     public function __construct(private FormApplicationService $apps) {}
 
+    /** A form that takes PUBLIC applications (never a "Ranked SSI investors only" form, whatever its checkboxes say). */
     private function find(string $slug): RegistrationForm
     {
-        return RegistrationForm::where('slug', $slug)->where('status', 'published')->where('enabled', true)->where('visibility_public', true)
+        $form = RegistrationForm::where('slug', $slug)->where('status', 'published')->where('enabled', true)->where('visibility_public', true)->whereNull('suspended_at')
             ->with(['fields', 'flyer', 'banner'])->firstOrFail();
+        abort_unless($form->acceptsPublicApplications(), 404);
+
+        return $form;
+    }
+
+    /**
+     * Published forms the public can SEE: every public form, plus investor-dashboard-only forms (e.g. "ranked investors" programmes) so visitors
+     * can read the flyer, benefits and requirements. Those carry apply_via = investor_dashboard and are never submittable here (find() above).
+     */
+    private function visibleToVisitors()
+    {
+        return RegistrationForm::where('status', 'published')->where('enabled', true)->whereNull('suspended_at')
+            ->where(fn ($q) => $q->where('visibility_public', true)->orWhere('visibility_investor', true));
     }
 
     public function index(): JsonResponse
@@ -31,7 +45,8 @@ class PublicFormController extends Controller
         $states = config('forms.list_closed') ? ['open', 'opens_soon', 'closed'] : ['open', 'opens_soon'];
         $rank   = ['open' => 0, 'opens_soon' => 1, 'closed' => 2];
 
-        $forms = RegistrationForm::where('status', 'published')->where('enabled', true)->where('visibility_public', true)->with(['flyer', 'banner'])->get()
+        $forms = $this->visibleToVisitors()->with(['flyer', 'banner'])->get()
+            ->filter(fn (RegistrationForm $f) => $f->listedPublicly())
             ->filter(fn (RegistrationForm $f) => in_array($f->availability(), $states, true))
             ->sortBy(fn (RegistrationForm $f) => $rank[$f->availability()] . '-' . str_pad((string) ($f->closes_at?->timestamp ?? 9999999999), 10, '0', STR_PAD_LEFT))
             ->map(fn (RegistrationForm $f) => FormPresenter::publicForm($f, false))
@@ -42,7 +57,12 @@ class PublicFormController extends Controller
 
     public function show(string $slug): JsonResponse
     {
-        return response()->json(['data' => FormPresenter::publicForm($this->find($slug))]);
+        $form = $this->visibleToVisitors()->where('slug', $slug)->with(['fields', 'flyer', 'banner'])->firstOrFail();
+        abort_unless($form->listedPublicly() || $form->acceptsPublicApplications(), 404);   // hidden from the website and not a public form
+
+        // An investor-dashboard-only form is described publicly but its questions are only served on the Investor Dashboard.
+        // Its questions are served only where the public may actually apply; otherwise the page explains how to apply (Investor Dashboard).
+        return response()->json(['data' => FormPresenter::publicForm($form, $form->acceptsPublicApplications())]);
     }
 
     public function submit(Request $request, string $slug): JsonResponse

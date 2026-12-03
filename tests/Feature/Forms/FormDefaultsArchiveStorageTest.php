@@ -39,12 +39,11 @@ class FormDefaultsArchiveStorageTest extends FormsTestCase
         $this->asUser($this->member)->getJson("/api/registration/forms/{$id}/preview")->assertOk();
         $this->asUser($this->member)->postJson("/api/registration/forms/{$id}/submit-for-approval")->assertOk();
 
-        $this->asUser($this->member)->postJson("/api/registration/forms/{$id}/publish")->assertStatus(403);
-        $this->asUser($this->lead)->postJson("/api/registration/forms/{$id}/publish")->assertStatus(403);
+        // Nothing is live until someone with the publish ability publishes it (Dec 2026: the Registration Team may; Management always may).
         $this->assertSame('pending_approval', RegistrationForm::find($id)->status);
         $this->getJson('/api/public/registration-forms')->assertOk()->assertJsonMissing(['title' => 'SSI Test Programme']);
 
-        $this->asUser($this->admin)->postJson("/api/registration/forms/{$id}/publish")->assertOk()->assertJsonPath('data.status', 'published');
+        $this->asUser($this->lead)->postJson("/api/registration/forms/{$id}/publish")->assertOk()->assertJsonPath('data.status', 'published');
     }
 
     public function test_dates_are_entered_in_the_forms_timezone_and_stored_as_utc(): void
@@ -90,12 +89,14 @@ class FormDefaultsArchiveStorageTest extends FormsTestCase
         Carbon::setTestNow();
     }
 
-    public function test_a_live_forms_audience_is_changed_by_management_only(): void
+    public function test_a_live_forms_audience_is_changed_by_the_registration_team_or_management_only(): void
     {
         $f = $this->publishedForm();
-        $this->asUser($this->lead)->putJson("/api/registration/forms/{$f->id}", ['visibility_investor' => true])->assertStatus(403);
-        $this->asUser($this->lead)->putJson("/api/registration/forms/{$f->id}", ['instructions' => 'Updated by the lead'])->assertOk();   // other live edits stay with the team
-        $this->asUser($this->admin)->putJson("/api/registration/forms/{$f->id}", ['visibility_investor' => true])->assertOk();
+        $this->asUser($this->financial)->putJson("/api/registration/forms/{$f->id}", ['visibility_investor' => true])->assertStatus(403);
+        $this->app['auth']->forgetGuards();
+        $this->asUser($this->member)->putJson("/api/registration/forms/{$f->id}", ['visibility_investor' => true])->assertOk();
+        $this->asUser($this->lead)->putJson("/api/registration/forms/{$f->id}", ['instructions' => 'Updated by the lead'])->assertOk();
+        $this->asUser($this->admin)->putJson("/api/registration/forms/{$f->id}", ['visibility_investor' => false])->assertOk();
 
         // the team's own route: unpublish → change → submit for approval
         $this->asUser($this->lead)->postJson("/api/registration/forms/{$f->id}/unpublish", ['reason' => 'Audience change'])->assertOk();
