@@ -71,4 +71,44 @@ class RegistrationTeamManagementTest extends FormsTestCase
         $this->app['auth']->forgetGuards();
         $this->asUser($this->investor)->getJson('/api/registration/referral-activity')->assertStatus(403);
     }
+
+    /**
+     * Management changes an officer's role in Admin -> Registration Staff; it is audited and the new permissions apply on the next request.
+     * Since 4 Dec 2026 Officers and Leads share programme and publishing permissions; the coordination abilities (archive a form, assign
+     * applications to others, export) remain Lead-only, so archiving is used to prove the change takes effect.
+     */
+    public function test_management_changes_an_officers_role_and_the_new_permissions_apply_immediately(): void
+    {
+        $officer = User::factory()->create(['role' => 'registration_member', 'status' => 'active', 'name' => 'Promoted Officer']);
+        $archive = fn ($form) => $this->postJson("/api/registration/forms/{$form->id}/archive", ['reason' => 'Old campaign']);
+
+        $this->asUser($officer); $archive($this->makeForm())->assertStatus(403);
+
+        // A reason is required; an unknown role is refused; a Lead cannot change roles.
+        $this->app['auth']->forgetGuards();
+        $this->asUser($this->admin)->patchJson("/api/admin/registration-team/{$officer->id}/role", ['role' => 'registration_lead'])->assertStatus(422);
+        $this->asUser($this->admin)->patchJson("/api/admin/registration-team/{$officer->id}/role", ['role' => 'admin', 'reason' => 'Promotion'])->assertStatus(422);
+        $this->app['auth']->forgetGuards();
+        $this->asUser($this->lead)->patchJson("/api/admin/registration-team/{$officer->id}/role", ['role' => 'registration_lead', 'reason' => 'Promotion'])->assertStatus(403);
+        $this->assertSame('registration_member', $officer->fresh()->role);
+
+        // Management promotes the Officer to Lead: saved and audited.
+        $this->app['auth']->forgetGuards();
+        $this->asUser($this->admin)->patchJson("/api/admin/registration-team/{$officer->id}/role", ['role' => 'registration_lead', 'reason' => 'Promotion to Team Lead'])
+            ->assertOk()->assertJsonPath('role', 'registration_lead');
+        $this->assertSame('registration_lead', $officer->fresh()->role);
+        $log = StaffManagementLog::where('target_user_id', $officer->id)->where('action', 'role_changed')->latest('id')->first();
+        $this->assertNotNull($log, 'the change is in the staff audit log');
+        $this->assertSame($this->admin->id, $log->actor_id);
+        $this->assertSame('Promotion to Team Lead', $log->reason);
+        $this->assertSame(['from' => 'registration_member', 'to' => 'registration_lead'], $log->details);
+
+        // The new permissions apply straight away, and are removed again when Management changes the role back.
+        $this->app['auth']->forgetGuards();
+        $this->asUser($officer->fresh()); $archive($this->makeForm())->assertOk();
+        $this->app['auth']->forgetGuards();
+        $this->asUser($this->admin)->patchJson("/api/admin/registration-team/{$officer->id}/role", ['role' => 'registration_member', 'reason' => 'Back to officer'])->assertOk();
+        $this->app['auth']->forgetGuards();
+        $this->asUser($officer->fresh()); $archive($this->makeForm())->assertStatus(403);
+    }
 }

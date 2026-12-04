@@ -63,9 +63,11 @@ class ProgrammeInvestmentPathTest extends ProgrammeTestCase
         $this->asStaff($this->lead)->putJson('/api/programmes/staff/settings/kids_future', ['features' => ['investment_plan_id' => $kids->id]])->assertOk();
         $this->assertSame($kids->id, $this->asStaff($this->lead)->getJson('/api/programmes/staff/investment-plans')->json('linked.kids_future'));
 
-        // Officers cannot change programme settings (Team Lead and Management only), so they cannot list plans here either.
+        // Registration Officers manage programmes like Leads (4 Dec 2026); nobody outside the Registration Team / Management can list plans here.
         $this->app['auth']->forgetGuards();
-        $this->asStaff($this->member)->getJson('/api/programmes/staff/investment-plans')->assertStatus(403);
+        $this->asStaff($this->member)->getJson('/api/programmes/staff/investment-plans')->assertOk();
+        $this->app['auth']->forgetGuards();
+        $this->asStaff($this->financial)->getJson('/api/programmes/staff/investment-plans')->assertStatus(403);
     }
 
     public function test_the_2027_kids_flyer_benefits_replace_the_old_ones_without_losing_history(): void

@@ -128,7 +128,8 @@ class ProgrammeTasksAndContentTest extends ProgrammeTestCase
         $this->assertSame('2026-12-01 00:00', $opens->setTimezone('Africa/Lagos')->format('Y-m-d H:i'));   // seeded data, Lagos time
         $this->asStaff($this->lead)->putJson('/api/programmes/staff/settings/kids_future', ['registration_opens_at' => '2027-12-01 00:00:00', 'registration_closes_at' => '2027-12-15 00:00:00'])->assertOk();
         $this->assertSame('2027-12-01', substr($this->asParticipant($e)->getJson($this->url($e))->json('programme.registration_opens_at'), 0, 10));
-        $this->asStaff($this->member)->putJson('/api/programmes/staff/settings/kids_future', ['overview' => 'x'])->assertForbidden();
+        $this->asStaff($this->member)->putJson('/api/programmes/staff/settings/kids_future', ['overview' => 'x'])->assertOk();   // Officers manage programmes too (4 Dec 2026)
+        $this->asStaff($this->financial)->putJson('/api/programmes/staff/settings/kids_future', ['overview' => 'x'])->assertForbidden();
         $this->asStaff($this->lead)->putJson('/api/programmes/staff/settings/kids_future', ['registration_opens_at' => '2027-12-10', 'registration_closes_at' => '2027-12-01'])->assertStatus(422);
     }
 

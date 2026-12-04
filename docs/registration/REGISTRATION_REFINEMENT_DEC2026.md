@@ -30,6 +30,8 @@ Status: implemented in code, **not deployed**. No live database, Cloudinary or r
 | **Suspend / lift suspension** (form goes offline; team cannot republish until lifted) | — | — | ✓ |
 | View statistics, manage applications, request information, recommend | ✓ | ✓ | ✓ |
 | Final approval of an application (approve & enrol, portal access) | — | — | ✓ (unchanged) |
+| Programmes admin: tasks, announcements, programme info, investment-plan link, daily tasks, benefit eligible/approved/declined (4 Dec 2026) | ✓ | ✓ | ✓ |
+| Programmes admin: mark a benefit *issued*, activate benefit rules; create plans and set amounts (Admin → Plans) | — | — | ✓ |
 | Messages with Management (own + team-wide + addressed to them) | ✓ | ✓ (sees all team conversations) | ✓ (sees all) |
 | Contact MarvFlow Team (own requests) | ✓ | ✓ | ✓ |
 

@@ -16,11 +16,21 @@ class ProgrammeStaffPermissionsTest extends ProgrammeTestCase
         }
     }
 
-    public function test_member_can_view_and_review_tasks_but_not_create_content(): void
+    /** Management decision (4 Dec 2026): Registration Officers have the same programme permissions as Leads; Management-only actions stay Management's. */
+    public function test_officers_manage_programmes_like_leads_but_management_only_actions_stay_with_management(): void
     {
         $this->asStaff($this->member)->getJson('/api/programmes/staff/summary')->assertOk();
-        $this->postJson('/api/programmes/staff/tasks', ['programme_key' => 'kids_future', 'title' => 'x'])->assertForbidden();
-        $this->postJson('/api/programmes/staff/announcements', ['programme_key' => 'kids_future', 'title' => 'x', 'body' => 'y'])->assertForbidden();
+        $this->postJson('/api/programmes/staff/tasks', ['programme_key' => 'kids_future', 'title' => 'x'])->assertCreated();
+        $this->postJson('/api/programmes/staff/announcements', ['programme_key' => 'kids_future', 'title' => 'x', 'body' => 'y'])->assertCreated();
+        $this->putJson('/api/programmes/staff/settings/kids_future', ['features' => ['daily_tasks' => ['enabled' => true]]])->assertOk();
+
+        $benefit = \App\Models\Programme\ProgrammeBenefit::where('programme_key', 'kids_future')->firstOrFail();
+        foreach ([$this->member, $this->lead] as $u) {
+            $this->app['auth']->forgetGuards();
+            $this->asStaff($u)->postJson("/api/programmes/staff/benefits/{$benefit->id}/rules", ['active' => true])->assertForbidden();   // Management only
+        }
+        $this->app['auth']->forgetGuards();
+        $this->asStaff($this->admin)->postJson("/api/programmes/staff/benefits/{$benefit->id}/rules", ['active' => true])->assertOk();
     }
 
     public function test_application_decisions_are_not_made_through_this_project_http_api(): void
