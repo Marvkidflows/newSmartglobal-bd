@@ -16,7 +16,7 @@ class RegistrationFormSubmission extends Model
     protected $casts = [
         'answers' => 'array', 'fields_snapshot' => 'array', 'form_version' => 'integer',
         'submitted_at' => 'datetime', 'last_applicant_activity_at' => 'datetime', 'last_staff_activity_at' => 'datetime', 'decided_at' => 'datetime',
-        'original_answers' => 'array', 'recommended_at' => 'datetime',
+        'original_answers' => 'array', 'recommended_at' => 'datetime', 'eligibility_snapshot' => 'array',
     ];
 
     private const REFERENCE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // no 0/O, 1/I

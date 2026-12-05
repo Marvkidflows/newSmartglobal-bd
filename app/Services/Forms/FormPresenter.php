@@ -38,6 +38,7 @@ final class FormPresenter
         // 'public' = anyone applies on the website; 'investor_dashboard' = shown publicly, but applications are made after logging in.
         $out['apply_via'] = $form->acceptsPublicApplications() ? 'public' : ($form->visibility_investor ? 'investor_dashboard' : 'none');
         $out['listed_publicly'] = $form->listedPublicly();
+        $out['audience'] = $form->audience();
         $out['investor_apply_path'] = $form->visibility_investor ? '/investor/apply/' . $form->slug : null;
 
         if ($withFields) {
@@ -73,6 +74,7 @@ final class FormPresenter
             'flyer' => $form->flyer?->present(), 'banner' => $form->banner?->present(),
             'fields' => $form->fields->map(fn ($f) => $f->definition())->values()->all(),
             'configuration' => $form->requirementConfig(),
+            'audience' => $form->audience(), 'audience_locked' => $form->category === 'recruitment',
             'suspended' => $form->isSuspended(), 'suspended_at' => optional($form->suspended_at)->toIso8601String(), 'suspension_reason' => $form->suspension_reason,
         ], $extra);
     }

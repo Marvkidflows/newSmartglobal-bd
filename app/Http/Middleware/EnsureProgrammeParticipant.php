@@ -20,6 +20,13 @@ class EnsureProgrammeParticipant
         if (!$user->isActive()) {
             return response()->json(['success' => false, 'message' => 'This participant account is not active.'], 403);
         }
+        // Investor-linked (opened from the Investor Portal): the investor account itself must still be an active investor.
+        if ($user->isInvestorLinked()) {
+            $investor = $user->investor;
+            if (!$investor || $investor->role !== 'investor' || ($investor->status ?? 'active') !== 'active') {
+                return response()->json(['success' => false, 'message' => 'Open your programme from your SSI Investor Portal.'], 401);
+            }
+        }
         return $next($request);
     }
 }

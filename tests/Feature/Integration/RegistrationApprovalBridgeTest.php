@@ -65,7 +65,10 @@ class RegistrationApprovalBridgeTest extends FormsTestCase
         $this->assertSame(['programme', 'linked', $e->id, $this->admin->id], [$link->target, $link->status, (int) $link->target_id, $link->actor_id]);
         $this->assertTrue(ProgrammeAuditLog::where('action', 'enrolment.approved_from_registration')->where('actor_id', $this->admin->id)->exists());
         $this->assertSame(1, PortalInvitation::where('portal', 'programme')->count());
-        Mail::assertSent(RegistrationApplicantMail::class, fn ($m) => str_contains($m->messageBody, $e->reference) && str_contains($m->messageBody, '/programmes/activate#token='));
+        // Dec 2026: the set-password link and the login link are both in the e-mail, as buttons (actions), not buried in the text.
+        Mail::assertSent(RegistrationApplicantMail::class, fn ($m) => str_contains($m->messageBody, $e->reference)
+            && collect($m->actions)->contains(fn ($a) => $a['label'] === 'Set Your Password' && str_contains($a['url'], '/programmes/activate#token='))
+            && collect($m->actions)->contains(fn ($a) => $a['label'] === 'Log in to Your Programme Dashboard' && str_ends_with($a['url'], '/programmes/login')));
 
         // Repeat: no second enrolment, participant, link or invitation.
         $this->asUser($this->admin)->postJson($this->u($s, '/enrol'))->assertOk()->assertJsonPath('duplicate', true);

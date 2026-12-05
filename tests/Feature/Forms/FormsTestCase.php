@@ -49,7 +49,9 @@ abstract class FormsTestCase extends TestCase
         $this->admin     = User::factory()->create(['role' => 'admin', 'status' => 'active', 'name' => 'Ada Admin']);
         $this->financial = User::factory()->create(['role' => 'financial', 'status' => 'active', 'name' => 'Fay Fin']);
         $this->marvflow  = User::factory()->create(['role' => 'marvflow_member', 'status' => 'active', 'name' => 'Mo Marv']);
-        $this->investor  = User::factory()->create(['role' => 'investor', 'status' => 'active', 'name' => 'Ivy Investor', 'registration_completed' => true, 'registration_stage' => 4]);
+        // Dec 2026: every Investor Portal application needs an active account with completed and APPROVED KYC (RegistrationForm::investorEligibility).
+        $this->investor  = User::factory()->create(['role' => 'investor', 'status' => 'active', 'name' => 'Ivy Investor', 'registration_completed' => true, 'registration_stage' => 4,
+            'kyc_status' => 'approved', 'kyc_verified' => true]);
     }
 
     protected function asUser(User $u): static

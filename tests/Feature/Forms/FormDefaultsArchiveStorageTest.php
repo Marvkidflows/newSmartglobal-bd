@@ -91,7 +91,7 @@ class FormDefaultsArchiveStorageTest extends FormsTestCase
 
     public function test_a_live_forms_audience_is_changed_by_the_registration_team_or_management_only(): void
     {
-        $f = $this->publishedForm();
+        $f = $this->publishedForm(['category' => 'programme']);   // programme form: the Recruitment form's audience is locked to public (Dec 2026)
         $this->asUser($this->financial)->putJson("/api/registration/forms/{$f->id}", ['visibility_investor' => true])->assertStatus(403);
         $this->app['auth']->forgetGuards();
         $this->asUser($this->member)->putJson("/api/registration/forms/{$f->id}", ['visibility_investor' => true])->assertOk();

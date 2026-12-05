@@ -31,7 +31,11 @@ class NoCompetingRegistrationSurfaceTest extends TestCase
     public function test_the_project_only_adds_its_own_route_groups(): void
     {
         $prefixes = collect(Route::getRoutes())->map(fn ($r) => $r->uri())->filter(fn ($u) => str_contains($u, 'programme') || str_contains($u, 'applicant'))->map(fn ($u) => implode('/', array_slice(explode('/', $u), 0, 2)))->unique()->sort()->values()->all();
-        $this->assertSame(['api/applicant-portal', 'api/programme-portal', 'api/programmes'], $prefixes);
+        // Dec 2026: Investor Portal -> My Programmes (Management decision) adds exactly three investor routes, and nothing else under investor-investment.
+        $this->assertSame(['api/applicant-portal', 'api/investor-investment', 'api/programme-portal', 'api/programmes'], $prefixes);
+        $investor = collect(Route::getRoutes())->map(fn ($r) => $r->uri())
+            ->filter(fn ($u) => str_starts_with($u, 'api/investor-investment/') && (str_contains($u, 'programme') || str_contains($u, 'applicant')))->sort()->values()->all();
+        $this->assertSame(['api/investor-investment/my-programmes', 'api/investor-investment/my-programmes/close', 'api/investor-investment/my-programmes/{reference}/open'], $investor);
     }
 
     public function test_programme_and_applicant_workflows_create_no_investor_staff_or_financial_records(): void

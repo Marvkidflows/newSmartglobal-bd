@@ -39,7 +39,7 @@ class ProgrammeStaffController extends Controller
     public function enrolments(Request $r)
     {
         $this->can('programme.view');
-        $q = ProgrammeEnrolment::with('participant:id,full_name,email')->orderByDesc('id');
+        $q = ProgrammeEnrolment::with('participant:id,full_name,email,investor_user_id', 'participant.investor:id,name,email')->orderByDesc('id');
         if ($r->filled('programme_key')) $q->where('programme_key', $r->string('programme_key'));
         if ($r->filled('status')) $q->where('status', $r->string('status'));
         return response()->json(['enrolments' => $q->limit(200)->get()->map(fn ($e) => $this->enrolment($e))]);
@@ -48,7 +48,7 @@ class ProgrammeStaffController extends Controller
     public function showEnrolment(int $id)
     {
         $this->can('programme.view');
-        $e = ProgrammeEnrolment::with('participant:id,full_name,email,phone')->findOrFail($id);
+        $e = ProgrammeEnrolment::with('participant:id,full_name,email,phone,investor_user_id', 'participant.investor:id,name,email')->findOrFail($id);
         return response()->json(['enrolment' => $this->enrolment($e) + ['decision_note' => $e->decision_note, 'profile' => $e->profile],
             'tasks' => ProgrammeTaskAssignment::with('task:id,title')->where('enrolment_id', $e->id)->get(),
             'decisions' => $e->decisions()->with('benefit:id,title')->get(),                      // includes staff notes: staff-only
@@ -186,13 +186,24 @@ class ProgrammeStaffController extends Controller
     {
         $this->can('programme.manage-settings');
         abort_unless(ProgrammeCatalog::exists($key), 404);
-        $d = $r->validate(['registration_opens_at' => 'nullable|date', 'registration_closes_at' => 'nullable|date|after_or_equal:registration_opens_at', 'overview' => 'nullable|string|max:5000',
+        $d = $r->validate(['registration_opens_at' => 'nullable|date', 'registration_closes_at' => 'nullable|date', 'overview' => 'nullable|string|max:5000',
             'support_contact' => 'nullable|string|max:1000', 'features' => 'nullable|array',
             'features.investment_plan_id' => 'nullable|integer|exists:investment_plans,id',   // the EXISTING plan participants invest in (via an investor account)
             'features.daily_tasks' => 'nullable|array', 'features.daily_tasks.enabled' => 'sometimes|boolean',
             'features.daily_tasks.slots' => 'sometimes|array|min:1|max:8', 'features.daily_tasks.slots.*' => ['string', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
             'features.daily_tasks.title' => 'sometimes|nullable|string|max:120', 'features.daily_tasks.description' => 'sometimes|nullable|string|max:2000']);
+        // Dates typed in the dashboard are Africa/Lagos wall-clock times (as on the flyers); store them as UTC instants. A value that carries its
+        // own offset (e.g. "+01:00" or "Z") keeps it.
+        foreach (['registration_opens_at', 'registration_closes_at'] as $dk) {
+            if (! empty($d[$dk])) { $d[$dk] = \Carbon\Carbon::parse($d[$dk], 'Africa/Lagos')->utc(); }
+        }
         $s = $this->svc->setting($key);
+        // Closing must not be before opening — compared with the saved value when only one of the two dates is changed.
+        $opens = $d['registration_opens_at'] ?? $s->registration_opens_at;
+        $closes = $d['registration_closes_at'] ?? $s->registration_closes_at;
+        if ($opens && $closes && $closes->lt($opens)) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['registration_closes_at' => 'Registration must close on or after the day it opens.']);
+        }
         if (array_key_exists('features', $d)) {   // merge, so saving one feature never erases another (e.g. the investment plan link)
             $d['features'] = array_replace_recursive((array) ($s->features ?? []), (array) $d['features']);
             // A list replaces the old list (array_replace_recursive would merge it index by index); only when the request sends new slots.
@@ -201,6 +212,21 @@ class ProgrammeStaffController extends Controller
         $s->fill($d)->forceFill(['updated_by' => $r->user()->id])->save();
         $this->svc->audit($r->user(), 'settings.update', $key, 'settings', $s->id, array_keys($d));
         return response()->json(['setting' => $s]);
+    }
+
+    /** Current programme settings, with dates as Africa/Lagos wall-clock values ("Y-m-d\\TH:i") for the dashboard's date fields. */
+    public function showSettings(string $key)
+    {
+        $this->can('programme.view');
+        abort_unless(ProgrammeCatalog::exists($key), 404);
+        $s = $this->svc->setting($key);
+        $local = fn ($d) => $d ? $d->copy()->setTimezone('Africa/Lagos')->format('Y-m-d\\TH:i') : null;
+        return response()->json(['setting' => [
+            'programme_key' => $key, 'timezone' => 'Africa/Lagos',
+            'registration_opens_at' => $local($s->registration_opens_at), 'registration_closes_at' => $local($s->registration_closes_at),
+            'overview' => $s->overview, 'support_contact' => $s->support_contact,
+            'investment_plan_id' => is_array($s->features) ? ($s->features['investment_plan_id'] ?? null) : null,
+        ]]);
     }
 
     /**
@@ -271,6 +297,7 @@ class ProgrammeStaffController extends Controller
     private function enrolment(ProgrammeEnrolment $e): array
     {
         return ['id' => $e->id, 'reference' => $e->reference, 'programme_key' => $e->programme_key, 'status' => $e->status, 'submitted_at' => $e->submitted_at,
-            'participant' => $e->participant ? ['id' => $e->participant->id, 'full_name' => $e->participant->full_name, 'email' => $e->participant->email] : null];
+            'access_channel' => $e->access_channel ?? 'public',   // 'investor': opened from the Investor Portal; 'public': Programme Applicant Portal login
+            'participant' => $e->participant ? ['id' => $e->participant->id, 'full_name' => $e->participant->displayName(), 'email' => $e->participant->contactEmail()] : null];
     }
 }

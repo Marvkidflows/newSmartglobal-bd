@@ -88,7 +88,7 @@ class FormManagementTest extends FormsTestCase
 
     public function test_a_draft_can_be_edited_and_the_change_is_audited(): void
     {
-        $f = $this->makeForm();
+        $f = $this->makeForm(['category' => 'programme']);   // programme form: the Recruitment form's audience is locked to public (Dec 2026)
 
         $this->asUser($this->member)->putJson("/api/registration/forms/{$f->id}", ['title' => 'Renamed', 'programme_name' => 'Gamma', 'visibility_investor' => true])
             ->assertOk()->assertJsonPath('data.title', 'Renamed')->assertJsonPath('data.visibility_investor', true);

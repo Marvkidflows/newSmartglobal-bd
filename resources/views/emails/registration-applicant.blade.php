@@ -10,6 +10,12 @@
           <p style="margin:0 0 14px;">Hello{{ $applicantName ? ' ' . $applicantName : '' }},</p>
           {{-- Escaped, never raw: staff-typed text is rendered as text only. --}}
           <div>{!! nl2br(e($messageBody)) !!}</div>
+          @if(!empty($actions))
+            @foreach($actions as $a)
+              <p style="margin:18px 0 4px;"><a href="{{ $a['url'] }}" style="display:inline-block;background:#0f2a5f;color:#ffffff;text-decoration:none;font-weight:bold;padding:12px 20px;border-radius:6px;">{{ $a['label'] }}</a></p>
+              <p style="margin:0 0 6px;font-size:12px;color:#6b7280;word-break:break-all;">{{ $a['url'] }}</p>
+            @endforeach
+          @endif
         </td></tr>
         <tr><td style="padding:16px 24px;font-size:12px;color:#6b7280;border-top:1px solid #e5e7eb;">
           You are receiving this message because you started a registration with Smart System Investment.

@@ -39,6 +39,10 @@ Route::middleware(['auth:sanctum', 'staff.active', 'investor', 'check.account'])
     Route::get('/form-applications/{reference}',          [InvestorFormController::class, 'application'])->name('application');
     Route::post('/form-applications/{reference}/reply',   [InvestorFormController::class, 'reply'])->middleware('throttle:' . config('forms.throttle.reply') . ',forms-reply')->name('reply');
     Route::get('/form-applications/{reference}/files/{file}', [InvestorFormController::class, 'file'])->whereNumber('file')->name('file');
+    // Investor Portal -> My Programmes: approved programme dashboards opened with the investor's existing session (no second password).
+    Route::get('/my-programmes', [\App\Http\Controllers\Programme\InvestorProgrammeAccessController::class, 'index'])->name('my-programmes');
+    Route::post('/my-programmes/close', [\App\Http\Controllers\Programme\InvestorProgrammeAccessController::class, 'close'])->middleware('throttle:30,1')->name('my-programmes.close');
+    Route::post('/my-programmes/{reference}/open', [\App\Http\Controllers\Programme\InvestorProgrammeAccessController::class, 'open'])->where('reference', '[A-Z0-9-]{4,40}')->middleware('throttle:30,1')->name('my-programmes.open');
 });
 
 // ── REGISTRATION TEAM WORKSPACE ─────────────────────────────────────────────────────────────────────────────────────────────

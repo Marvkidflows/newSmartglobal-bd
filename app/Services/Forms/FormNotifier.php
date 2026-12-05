@@ -148,9 +148,10 @@ class FormNotifier
     }
 
     /** Management granted programme / Applicant Portal access. The invitation link (if any) is in the body only; it is never stored or logged. */
-    public function portalAccess(RegistrationFormSubmission $s, string $kind, string $subject, string $body): bool
+    /** @param array<int,array{label:string,url:string}> $actions server-built https links shown as buttons (and as plain links under them) */
+    public function portalAccess(RegistrationFormSubmission $s, string $kind, string $subject, string $body, array $actions = []): bool
     {
-        return $this->send($s, $kind, $subject, $body);
+        return $this->send($s, $kind, $subject, $body, $actions);
     }
 
     /** In-app alert to the Registration Team (programme administrators work in the same workspace). Reference only, no contact details. */
@@ -160,11 +161,11 @@ class FormNotifier
             ['link' => "/registration/form-applications/{$s->id}", 'form_application_id' => $s->id]));
     }
 
-    private function send(RegistrationFormSubmission $s, string $kind, string $subject, string $body): bool
+    private function send(RegistrationFormSubmission $s, string $kind, string $subject, string $body, array $actions = []): bool
     {
         $ok = true;
         try {
-            Mail::to($s->applicant_email)->send(new RegistrationApplicantMail($subject, $body, 'form_application', $s->applicant_name));
+            Mail::to($s->applicant_email)->send(new RegistrationApplicantMail($subject, $body, 'form_application', $s->applicant_name, $actions));
         } catch (\Throwable $e) {
             $ok = false;
             Log::warning('Form application email failed', ['application_id' => $s->id, 'kind' => $kind, 'error' => class_basename($e)]);   // no address, no message text

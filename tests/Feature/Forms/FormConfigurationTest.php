@@ -130,7 +130,8 @@ class FormConfigurationTest extends FormsTestCase
 
     public function test_a_ranked_only_form_must_accept_investor_dashboard_applications_before_it_can_publish(): void
     {
-        $f = $this->makeForm(['visibility_public' => true, 'visibility_investor' => false]);
+        // A programme form: the Public Profile / Recruitment form is locked to public applicants (Dec 2026), so it cannot take investor applications.
+        $f = $this->makeForm(['category' => 'programme', 'visibility_public' => true, 'visibility_investor' => false]);
         $f->update(['configuration' => ['investor_rank_required' => true]]);
         $this->asUser($this->member)->postJson("/api/registration/forms/{$f->id}/publish")->assertStatus(422);
         $this->asUser($this->member)->putJson("/api/registration/forms/{$f->id}", ['visibility_investor' => true])->assertOk();

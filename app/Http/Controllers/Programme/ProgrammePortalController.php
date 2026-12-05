@@ -23,7 +23,8 @@ class ProgrammePortalController extends Controller
     public function login(Request $r)
     {
         $d = $r->validate(['email' => 'required|email', 'password' => 'required|string']);
-        $p = ProgrammeParticipant::where('email', strtolower($d['email']))->first();
+        // Public applicants only. Investor-linked participants have no e-mail login (they open programmes from the Investor Portal).
+        $p = ProgrammeParticipant::whereNull('investor_user_id')->where('email', strtolower($d['email']))->first();
         if (!$p || !\Illuminate\Support\Facades\Hash::check($d['password'], $p->password)) return response()->json(['message' => 'Invalid email or password.'], 401);
         if (!$p->isActive()) return response()->json(['message' => 'This participant account is not active.'], 403);
         $p->forceFill(['last_login_at' => now()])->save();
@@ -64,7 +65,8 @@ class ProgrammePortalController extends Controller
         if ($full) {
             $this->svc->ensureTodaysDailyTasks($e->programme_key, $e->id);   // automatic: no command needed if the nightly run was missed
         }
-        $out = ['enrolment' => $this->enrolment($e), 'programme' => $this->programme($e->programme_key), 'access' => $full ? 'full' : (in_array($e->status, ['rejected', 'closed']) ? 'none' : 'application_only')];
+        $out = ['enrolment' => $this->enrolment($e), 'programme' => $this->programme($e->programme_key), 'participant' => ['full_name' => $r->user()->displayName()],
+            'opened_from' => $r->user()->isInvestorLinked() ? 'investor_portal' : 'applicant_portal', 'access' => $full ? 'full' : (in_array($e->status, ['rejected', 'closed']) ? 'none' : 'application_only')];
         if ($full) {
             $a = ProgrammeTaskAssignment::where('enrolment_id', $e->id)->whereHas('task', fn ($q) => $q->where('status', 'published'));
             $out['counts'] = ['tasks_assigned' => (clone $a)->count(), 'tasks_completed' => (clone $a)->where('status', 'completed')->count(),
@@ -211,13 +213,17 @@ class ProgrammePortalController extends Controller
     public function updateProfile(Request $r)
     {
         $d = $r->validate(['full_name' => 'sometimes|string|max:150', 'phone' => 'sometimes|nullable|string|max:40']);
+        if ($r->user()->isInvestorLinked()) unset($d['full_name']);   // the name comes from the investor account and is changed there
         $r->user()->fill($d)->save();
         $this->svc->log($r->attributes->get('enrolment'), 'profile_updated', 'Contact details updated');
         return response()->json(['participant' => $this->participant($r->user()->fresh())]);
     }
 
     // ── shapes ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-    private function participant(ProgrammeParticipant $p): array { return ['id' => $p->id, 'full_name' => $p->full_name, 'email' => $p->email, 'phone' => $p->phone]; }
+    private function participant(ProgrammeParticipant $p): array
+    {
+        return ['id' => $p->id, 'full_name' => $p->displayName(), 'email' => $p->contactEmail(), 'phone' => $p->phone, 'opened_from' => $p->isInvestorLinked() ? 'investor_portal' : 'applicant_portal'];
+    }
 
     private function enrolment(ProgrammeEnrolment $e): array
     {

@@ -127,10 +127,24 @@ class ProgrammeTasksAndContentTest extends ProgrammeTestCase
         $opens = \Carbon\Carbon::parse($this->asParticipant($e)->getJson($this->url($e))->json('programme.registration_opens_at'));
         $this->assertSame('2026-12-01 00:00', $opens->setTimezone('Africa/Lagos')->format('Y-m-d H:i'));   // seeded data, Lagos time
         $this->asStaff($this->lead)->putJson('/api/programmes/staff/settings/kids_future', ['registration_opens_at' => '2027-12-01 00:00:00', 'registration_closes_at' => '2027-12-15 00:00:00'])->assertOk();
-        $this->assertSame('2027-12-01', substr($this->asParticipant($e)->getJson($this->url($e))->json('programme.registration_opens_at'), 0, 10));
+        $saved = \Carbon\Carbon::parse($this->asParticipant($e)->getJson($this->url($e))->json('programme.registration_opens_at'));
+        $this->assertSame('2027-12-01 00:00', $saved->setTimezone('Africa/Lagos')->format('Y-m-d H:i'), 'typed dates are Lagos time');
+
+        // The dashboard's date fields show the saved values in Lagos time; a value with an explicit offset keeps it.
+        $this->asStaff($this->member)->getJson('/api/programmes/staff/settings/kids_future')->assertOk()
+            ->assertJsonPath('setting.registration_opens_at', '2027-12-01T00:00')->assertJsonPath('setting.registration_closes_at', '2027-12-15T00:00')
+            ->assertJsonPath('setting.timezone', 'Africa/Lagos');
+        $this->asStaff($this->lead)->putJson('/api/programmes/staff/settings/kids_future', ['registration_closes_at' => '2027-12-10T23:59:00+01:00'])->assertOk();
+        $this->assertSame('2027-12-10T23:59', $this->asStaff($this->lead)->getJson('/api/programmes/staff/settings/kids_future')->json('setting.registration_closes_at'));
+        $this->asStaff($this->lead)->getJson('/api/programmes/staff/settings/not_a_programme')->assertNotFound();
+        $this->app['auth']->forgetGuards();
+        $this->asStaff($this->financial)->getJson('/api/programmes/staff/settings/kids_future')->assertForbidden();
         $this->asStaff($this->member)->putJson('/api/programmes/staff/settings/kids_future', ['overview' => 'x'])->assertOk();   // Officers manage programmes too (4 Dec 2026)
         $this->asStaff($this->financial)->putJson('/api/programmes/staff/settings/kids_future', ['overview' => 'x'])->assertForbidden();
         $this->asStaff($this->lead)->putJson('/api/programmes/staff/settings/kids_future', ['registration_opens_at' => '2027-12-10', 'registration_closes_at' => '2027-12-01'])->assertStatus(422);
+        // Changing only one date is checked against the saved other date.
+        $this->asStaff($this->lead)->putJson('/api/programmes/staff/settings/kids_future', ['registration_closes_at' => '2027-11-01T00:00'])->assertStatus(422);
+        $this->asStaff($this->lead)->putJson('/api/programmes/staff/settings/kids_future', ['registration_closes_at' => '2027-12-20T00:00'])->assertOk();
     }
 
     public function test_support_requests_are_private_to_their_participant(): void

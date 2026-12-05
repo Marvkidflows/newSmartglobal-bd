@@ -80,7 +80,7 @@ class FormApplicationService
                     'reference' => RegistrationFormSubmission::generateReference(),
                     'form_id' => $form->id, 'form_version' => $form->version, 'form_title' => $form->title, 'category' => $form->category, 'programme_name' => $form->programme_name,
                     'applicant_name' => mb_substr($contact['name'], 0, 200), 'applicant_email' => mb_substr($contact['email'], 0, 190), 'applicant_phone' => $contact['phone'] ? mb_substr($contact['phone'], 0, 60) : null,
-                    'answers' => $clean, 'fields_snapshot' => $defs,
+                    'answers' => $clean, 'fields_snapshot' => $defs, 'eligibility_snapshot' => $form->eligibilitySnapshot($channel),
                     'channel' => $channel, 'user_id' => $channel === 'investor' ? $user?->id : null,
                     'status' => 'submitted', 'department' => $form->responsible_department,
                     'access_token_hash' => RegistrationFormSubmission::hashToken($token), 'idempotency_key' => $submissionKey,
@@ -497,6 +497,10 @@ class FormApplicationService
             'investor_identification' => $this->investorIdentification($s),
             // The form's own review configuration (set by the Registration Team), shown beside the application as the reviewer's reference.
             'form_requirements' => $this->formRequirements($s),
+            // The audience rules in force when this application was submitted (NULL for applications sent before Dec 2026). Later changes to the form
+            // never re-judge it. access_path: how the applicant opens an approved programme (from the channel, never from the e-mail address).
+            'eligibility_snapshot' => $s->eligibility_snapshot,
+            'access_path' => $s->channel === 'investor' && $s->user_id ? 'investor_portal' : ($s->category === 'recruitment' ? 'applicant_portal' : 'programme_applicant_portal'),
         ];
     }
 

@@ -91,6 +91,69 @@ class RegistrationForm extends Model
         return ['investor_eligible' => $reason === null, 'requires_rank' => true, 'ineligible_reason' => $reason, 'minimum_rank' => $minName];
     }
 
+    /**
+     * Who may APPLY (Management, 4 Dec 2026). One of four audiences, chosen by Registration Officers / Leads; stored as the existing switches so every
+     * submission path keeps using the same columns:
+     *   ranked_investors      visibility_investor, rank required   (active account + approved KYC + active rank >= minimum)
+     *   investors             visibility_investor, no rank         (active account + approved KYC)
+     *   public                visibility_public only               (no investor account, no KYC)
+     *   investors_and_public  both                                 (investors as above; the public without an account)
+     * Showing the flyer/card on the public website is a SEPARATE switch (configuration.public_listing).
+     */
+    public const AUDIENCES = ['ranked_investors', 'investors', 'public', 'investors_and_public'];
+
+    public function audience(): ?string
+    {
+        $rank = $this->requirementConfig()['investor_rank_required'];
+        if ($this->visibility_investor && $rank) return 'ranked_investors';
+        if ($this->visibility_investor && $this->visibility_public) return 'investors_and_public';
+        if ($this->visibility_investor) return 'investors';
+        if ($this->visibility_public) return 'public';
+        return null;
+    }
+
+    /** The column values for an audience. */
+    public static function audienceSwitches(string $audience): array
+    {
+        return match ($audience) {
+            'ranked_investors'     => ['visibility_public' => false, 'visibility_investor' => true, 'investor_rank_required' => true],
+            'investors'            => ['visibility_public' => false, 'visibility_investor' => true, 'investor_rank_required' => false],
+            'public'               => ['visibility_public' => true, 'visibility_investor' => false, 'investor_rank_required' => false],
+            'investors_and_public' => ['visibility_public' => true, 'visibility_investor' => true, 'investor_rank_required' => false],
+        };
+    }
+
+    /** The rules in force right now, stored on each submission so later changes never re-judge it. */
+    public function eligibilitySnapshot(string $channel): array
+    {
+        $cfg = $this->requirementConfig();
+        return ['audience' => $this->audience(), 'channel' => $channel, 'visibility_public' => (bool) $this->visibility_public,
+            'visibility_investor' => (bool) $this->visibility_investor, 'investor_rank_required' => (bool) $cfg['investor_rank_required'],
+            'minimum_rank_level' => $cfg['minimum_rank_level'] ?? null, 'kyc_required' => $channel === 'investor', 'form_version' => $this->version,
+            'recorded_at' => now()->toIso8601String()];
+    }
+
+    /**
+     * Every Investor Portal application (both investor audiences): an ACTIVE investor account with COMPLETED AND APPROVED KYC
+     * (kyc_status 'approved' AND kyc_verified, the same test the referral rules use). Then, only for "ranked investors only", the rank rule.
+     * @return array{investor_eligible:bool, requires_rank:bool, requires_kyc:bool, ineligible_code?:?string, ineligible_reason?:?string, minimum_rank?:?string}
+     */
+    public function investorEligibility(?User $user): array
+    {
+        $rank = $this->rankEligibility($user);
+        $base = ['requires_kyc' => true, 'requires_rank' => $rank['requires_rank'], 'minimum_rank' => $rank['minimum_rank'] ?? null];
+        if (! $user || $user->role !== 'investor' || ($user->status ?? 'active') !== 'active') {
+            return $base + ['investor_eligible' => false, 'ineligible_code' => 'account_inactive', 'ineligible_reason' => 'Your SSI investor account must be active to apply.'];
+        }
+        if (($user->kyc_status ?? null) !== 'approved' || ! (bool) $user->kyc_verified) {
+            return $base + ['investor_eligible' => false, 'ineligible_code' => 'kyc_required', 'ineligible_reason' => 'This programme needs completed and approved KYC on your SSI investor account.'];
+        }
+        if (! $rank['investor_eligible']) {
+            return $base + ['investor_eligible' => false, 'ineligible_code' => 'rank_required', 'ineligible_reason' => $rank['ineligible_reason']];
+        }
+        return $base + ['investor_eligible' => true, 'ineligible_code' => null, 'ineligible_reason' => null];
+    }
+
     public function requirementConfig(): array
     {
         $own = is_array($this->configuration) ? $this->configuration : [];

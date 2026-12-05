@@ -69,7 +69,7 @@ class InvestorFormAudienceTest extends FormsTestCase
     public function test_an_investor_sees_and_answers_only_their_own_applications(): void
     {
         $f = $this->publishedForm(['slug' => 'inv', 'visibility_investor' => true]);
-        $other = User::factory()->create(['role' => 'investor', 'status' => 'active', 'registration_completed' => true, 'registration_stage' => 4]);
+        $other = User::factory()->create(['role' => 'investor', 'status' => 'active', 'registration_completed' => true, 'registration_stage' => 4, 'kyc_status' => 'approved', 'kyc_verified' => true]);
         $mine = $this->asUser($this->investor)->post(self::BASE . '/registration-forms/inv/applications', ['answers' => $this->validAnswers()], ['Accept' => 'application/json'])->json('reference');
         $theirs = $this->asUser($other)->post(self::BASE . '/registration-forms/inv/applications', ['answers' => $this->validAnswers()], ['Accept' => 'application/json'])->json('reference');
         $publicOne = $this->submitApplication($f, $this->validAnswers(['email' => $this->investor->email]))['reference'];

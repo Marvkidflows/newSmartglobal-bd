@@ -32,10 +32,10 @@ class InvestorFormController extends Controller
         return RegistrationFormSubmission::where('reference', strtoupper($reference))->where('user_id', $request->user()->id)->where('channel', 'investor')->firstOrFail();
     }
 
-    /** Rank rule (active rank + optional minimum level) — see RegistrationForm::rankEligibility(). */
+    /** Active investor account + approved KYC, plus the rank rule for "ranked investors only" — see RegistrationForm::investorEligibility(). */
     private function eligibility(RegistrationForm $form, $user): array
     {
-        return $form->rankEligibility($user);
+        return $form->investorEligibility($user);
     }
 
     public function index(Request $request): JsonResponse
@@ -60,7 +60,7 @@ class InvestorFormController extends Controller
         $form = $this->find($slug);
 
         $elig = $this->eligibility($form, $request->user());
-        if (! $elig['investor_eligible']) { return response()->json(['message' => $elig['ineligible_reason'], 'code' => 'rank_required'], 403); }
+        if (! $elig['investor_eligible']) { return response()->json(['message' => $elig['ineligible_reason'], 'code' => $elig['ineligible_code'] ?? 'not_eligible'], 403); }
 
         $availability = $form->availability();
         if ($availability === 'closed')     { return response()->json(['message' => 'This form has closed and is no longer accepting applications.', 'code' => 'closed'], 422); }
@@ -73,8 +73,14 @@ class InvestorFormController extends Controller
 
     public function mine(Request $request): JsonResponse
     {
-        $rows = RegistrationFormSubmission::where('user_id', $request->user()->id)->where('channel', 'investor')->orderByDesc('submitted_at')->limit(100)->get()
-            ->map(fn ($s) => ['reference' => $s->reference, 'form_title' => $s->form_title, 'status' => $s->status, 'status_label' => FormApplicationService::STATUS_LABELS[$s->status] ?? $s->status, 'submitted_at' => optional($s->submitted_at)->toIso8601String()])
+        $user = $request->user();
+        $subs = RegistrationFormSubmission::where('user_id', $user->id)->where('channel', 'investor')->orderByDesc('submitted_at')->limit(100)->get();
+        // The programme dashboard for an approved application, ONLY when the enrolment belongs to this investor's own investor-linked participant.
+        $mine = \App\Models\Programme\ProgrammeEnrolment::whereHas('participant', fn ($q) => $q->where('investor_user_id', $user->id))
+            ->whereIn('external_application_ref', $subs->pluck('reference'))->get()->keyBy('external_application_ref');
+        $rows = $subs->map(fn ($s) => ['reference' => $s->reference, 'form_title' => $s->form_title, 'status' => $s->status, 'status_label' => FormApplicationService::STATUS_LABELS[$s->status] ?? $s->status, 'submitted_at' => optional($s->submitted_at)->toIso8601String(),
+                'programme_reference' => $mine->get($s->reference)?->reference,
+                'can_open_programme' => (bool) $mine->get($s->reference)?->isApproved()])
             ->values()->all();
 
         return response()->json(['data' => $rows]);

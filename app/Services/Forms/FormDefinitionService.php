@@ -40,6 +40,7 @@ class FormDefinitionService
     public function create(User $actor, array $data): RegistrationForm
     {
         FormPermissions::authorize($actor, 'edit_forms');
+        $data = $this->expandAudience($data);
         $settings = $this->normaliseSettings($data, true, null);
         if (array_key_exists('configuration', $data)) {
             $settings['configuration'] = $this->normaliseConfiguration($data['configuration']);
@@ -67,6 +68,7 @@ class FormDefinitionService
 
     public function updateSettings(RegistrationForm $form, User $actor, array $data): RegistrationForm
     {
+        $data = $this->expandAudience($data);
         $settings = $this->normaliseSettings($data, false, $form->timezone);
         if (array_key_exists('configuration', $data)) {
             $settings['configuration'] = $this->normaliseConfiguration($data['configuration'], is_array($form->configuration) ? $form->configuration : []);
@@ -109,14 +111,21 @@ class FormDefinitionService
         if ($changed === []) {
             return $form->fresh(['fields', 'flyer', 'banner']);
         }
+        $this->assertRecruitmentStaysPublic($form, $settings);
 
         $opens  = array_key_exists('opens_at', $settings) ? $settings['opens_at'] : $form->opens_at;
         $closes = array_key_exists('closes_at', $settings) ? $settings['closes_at'] : $form->closes_at;
         $this->assertDates($opens, $closes);
 
         return DB::transaction(function () use ($form, $actor, $settings, $changed) {
+            $before = $this->eligibilityState($form);
             $form->update($settings + ['updated_by' => $actor->id]);
             $this->audit($form, 'settings_updated', $actor, null, ['changed' => $changed, 'live' => $form->status === 'published']);
+            $after = $this->eligibilityState($form->fresh());
+            if ($before !== $after) {
+                // Applies to FUTURE submissions only: existing applications keep their channel and the eligibility_snapshot taken when they were sent.
+                $this->audit($form, 'eligibility_changed', $actor, null, ['previous' => $before, 'new' => $after, 'live' => $form->status === 'published']);
+            }
 
             return $form->fresh(['fields', 'flyer', 'banner']);
         });
@@ -188,10 +197,10 @@ class FormDefinitionService
             }
         }
         if ($form->requirementConfig()['investor_rank_required'] && ! $form->visibility_investor) {
-            $problems[] = 'This form is for ranked SSI investors only, so tick "Investors apply from the Investor Dashboard".';
+            $problems[] = 'This form is for ranked SSI investors only: under "Who can apply" choose "Ranked SSI investors only" and save the settings.';
         }
         if (! $form->visibility_public && ! $form->visibility_investor) {
-            $problems[] = 'Choose where the form is shown: the public website, the investor dashboard, or both.';
+            $problems[] = 'Choose where the form is shown: pick one option under "Who can apply" and save the settings.';
         }
         if (($form->window_start_date || $form->window_end_date) && (! $form->opens_at || ! $form->closes_at)) {
             $problems[] = 'A registration window is recorded from the flyer, but its exact opening and closing time and timezone are not set. Management must approve them, then enter them as the opening and closing date.';
@@ -646,6 +655,47 @@ class FormDefinitionService
         }
 
         return $out;
+    }
+
+    /** "Who can apply" as one choice (RegistrationForm::AUDIENCES) -> the existing switches. Explicit switches in the same request are overridden. */
+    private function expandAudience(array $data): array
+    {
+        if (! array_key_exists('audience', $data)) {
+            return $data;
+        }
+        $a = (string) $data['audience'];
+        if (! in_array($a, RegistrationForm::AUDIENCES, true)) {
+            throw ValidationException::withMessages(['audience' => 'Choose who can apply: ranked SSI investors only, all eligible SSI investors, general public applicants, or both eligible investors and the public.']);
+        }
+        $sw = RegistrationForm::audienceSwitches($a);
+        $cfg = is_array($data['configuration'] ?? null) ? $data['configuration'] : [];
+        $data['visibility_public'] = $sw['visibility_public'];
+        $data['visibility_investor'] = $sw['visibility_investor'];
+        $data['configuration'] = ['investor_rank_required' => $sw['investor_rank_required']] + $cfg;
+        unset($data['audience']);
+        return $data;
+    }
+
+    /** The Public Profile / Recruitment Registration is for the general public (Management, 4 Dec 2026): its audience cannot be changed. */
+    private function assertRecruitmentStaysPublic(RegistrationForm $form, array $settings): void
+    {
+        if ($form->category !== 'recruitment') {
+            return;
+        }
+        $public = $settings['visibility_public'] ?? $form->visibility_public;
+        $investor = $settings['visibility_investor'] ?? $form->visibility_investor;
+        $rank = isset($settings['configuration']) ? (bool) ($settings['configuration']['investor_rank_required'] ?? false) : $form->requirementConfig()['investor_rank_required'];
+        $touched = array_key_exists('visibility_public', $settings) || array_key_exists('visibility_investor', $settings) || isset($settings['configuration']['investor_rank_required']);
+        if ($touched && (! $public || $investor || $rank)) {
+            throw ValidationException::withMessages(['audience' => 'The Public Profile / Recruitment Registration is for general public applicants. Its audience cannot be changed.']);
+        }
+    }
+
+    /** What decides who may apply — compared before/after every settings save for the audit log. */
+    public function eligibilityState(RegistrationForm $form): array
+    {
+        $cfg = $form->requirementConfig();
+        return ['audience' => $form->audience(), 'minimum_rank_level' => $cfg['minimum_rank_level'] ?? null, 'public_listing' => (bool) ($cfg['public_listing'] ?? true)];
     }
 
     /** Validate the per-form requirements configuration (config forms.configuration). Unknown keys are dropped; merged over $current. */

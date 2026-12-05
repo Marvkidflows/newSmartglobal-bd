@@ -35,22 +35,50 @@ class ProgrammeService
         if (!ProgrammeCatalog::exists($programmeKey)) throw new InvalidArgumentException("Unknown programme [$programmeKey].");
         return DB::transaction(function () use ($identity, $programmeKey, $externalRef, $profile) {
             $email = strtolower(trim($identity['email']));
-            $participant = ProgrammeParticipant::where('email', $email)->first();
+            // PUBLIC applicants only: an investor-linked participant has no e-mail and is never found here.
+            $participant = ProgrammeParticipant::whereNull('investor_user_id')->where('email', $email)->first();
             if (!$participant) {
                 $participant = new ProgrammeParticipant(['full_name' => $identity['full_name'], 'email' => $email, 'phone' => $identity['phone'] ?? null,
                     'password' => $identity['password'] ?? Str::random(40)]);
                 $participant->save();
             }
-            if (ProgrammeEnrolment::where('participant_id', $participant->id)->where('programme_key', $programmeKey)->exists()) {
-                throw new InvalidArgumentException('This participant already has an application for this programme.');
-            }
-            $e = new ProgrammeEnrolment();
-            $e->forceFill(['reference' => $this->newReference($programmeKey), 'participant_id' => $participant->id, 'programme_key' => $programmeKey,
-                'status' => 'submitted', 'external_application_ref' => $externalRef, 'profile' => $profile, 'submitted_at' => now()])->save();
-            $this->log($e, 'application_submitted', 'Application submitted', 'system');
-            $this->notify($e, 'application_submitted', 'Application received', 'Your application has been received and will be reviewed.');
-            return $e;
+            return $this->enrolParticipant($participant, $programmeKey, $externalRef, $profile, 'public');
         });
+    }
+
+    /**
+     * Investor Portal channel (Dec 2026): the enrolment belongs to the investor's own investor-linked participant (found or created by investor
+     * user id). No e-mail lookup, no password, no invitation. The investor opens it from Investor Portal -> My Programmes.
+     */
+    public function createInvestorEnrolment(User $investor, string $programmeKey, ?string $externalRef = null, array $profile = []): ProgrammeEnrolment
+    {
+        if (!ProgrammeCatalog::exists($programmeKey)) throw new InvalidArgumentException("Unknown programme [$programmeKey].");
+        return DB::transaction(function () use ($investor, $programmeKey, $externalRef, $profile) {
+            return $this->enrolParticipant($this->investorParticipant($investor), $programmeKey, $externalRef, $profile, 'investor');
+        });
+    }
+
+    /** The investor's own investor-linked participant (one per investor). */
+    public function investorParticipant(User $investor): ProgrammeParticipant
+    {
+        $p = ProgrammeParticipant::where('investor_user_id', $investor->id)->lockForUpdate()->first();
+        if ($p) return $p;
+        $p = new ProgrammeParticipant(['full_name' => $investor->name ?: 'SSI investor', 'phone' => null, 'password' => Str::random(64)]);   // unusable: no e-mail login exists
+        $p->forceFill(['investor_user_id' => $investor->id, 'email' => null])->save();
+        return $p;
+    }
+
+    private function enrolParticipant(ProgrammeParticipant $participant, string $programmeKey, ?string $externalRef, array $profile, string $channel): ProgrammeEnrolment
+    {
+        if (ProgrammeEnrolment::where('participant_id', $participant->id)->where('programme_key', $programmeKey)->exists()) {
+            throw new InvalidArgumentException('This participant already has an application for this programme.');
+        }
+        $e = new ProgrammeEnrolment();
+        $e->forceFill(['reference' => $this->newReference($programmeKey), 'participant_id' => $participant->id, 'programme_key' => $programmeKey, 'access_channel' => $channel,
+            'status' => 'submitted', 'external_application_ref' => $externalRef, 'profile' => $profile, 'submitted_at' => now()])->save();
+        $this->log($e, 'application_submitted', 'Application submitted', 'system');
+        $this->notify($e, 'application_submitted', 'Application received', 'Your application has been received and will be reviewed.');
+        return $e;
     }
 
     public function newReference(string $programmeKey): string

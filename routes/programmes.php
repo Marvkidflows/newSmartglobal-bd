@@ -49,6 +49,9 @@ Route::prefix('programme-portal')->name('programme-portal.')->group(function () 
     });
 });
 
+// ── ONE PUBLIC APPLICANT SIGN-IN (Recruitment applicants + public programme applicants; never investors) ────────────────────────────────
+Route::post('/public-portal/login', \App\Http\Controllers\Portal\PublicPortalLoginController::class)->middleware('throttle:8,1')->name('public-portal.login');
+
 // ── PROGRAMME ADMINISTRATION (staff) ─────────────────────────────────────────────────────────────────────────────────────────────────────
 Route::middleware(['auth:sanctum', 'staff.active', 'registration.team'])->prefix('programmes/staff')->name('programmes.staff.')->group(function () {
     $c = ProgrammeStaffController::class;
@@ -69,6 +72,7 @@ Route::middleware(['auth:sanctum', 'staff.active', 'registration.team'])->prefix
     Route::put('/benefits/{id}', [$c, 'updateBenefit'])->whereNumber('id')->name('benefits.update');
     Route::post('/benefits/{id}/rules', [$c, 'setBenefitRules'])->whereNumber('id')->middleware('throttle:20,1')->name('benefits.rules');
     Route::post('/benefits/{id}/decisions', [$c, 'benefitDecision'])->whereNumber('id')->middleware('throttle:60,1')->name('benefits.decision');
+    Route::get('/settings/{key}', [$c, 'showSettings'])->where('key', '[a-z_]+')->name('settings.show');
     Route::put('/settings/{key}', [$c, 'updateSettings'])->where('key', '[a-z_]+')->name('settings.update');
     Route::get('/investment-plans', [$c, 'investmentPlans'])->name('investment-plans');   // choose a plan BY NAME when linking it to a programme
     Route::get('/support', [$c, 'supportRequests'])->name('support');

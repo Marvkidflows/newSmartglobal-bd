@@ -15,6 +15,7 @@ class RegistrationApplicantMail extends Mailable
         public string $messageBody,
         public string $kind,
         public ?string $applicantName = null,
+        public array $actions = [],   // [['label' => ..., 'url' => ...]] built by the server (never staff-typed); only http(s) URLs are rendered
     ) {}
 
     public function build()
@@ -26,6 +27,7 @@ class RegistrationApplicantMail extends Mailable
                 'messageBody'   => $this->messageBody,
                 'applicantName' => $this->applicantName,
                 'isFollowUp'    => $this->kind === 'follow_up',
+                'actions'       => array_values(array_filter($this->actions, fn ($a) => is_array($a) && isset($a['label'], $a['url']) && preg_match('#^https?://#i', (string) $a['url']))),
             ]);
     }
 }

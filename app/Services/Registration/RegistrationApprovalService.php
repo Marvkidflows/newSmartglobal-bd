@@ -104,11 +104,15 @@ class RegistrationApprovalService
             return ['link' => $existing, 'duplicate' => true, 'enrolment_reference' => $existing->target_reference, 'invitation' => 'unchanged', 'email_delivered' => null];
         }
         $email = $this->requireEmail($s);
+        // ACCESS PATH comes from how the application was SUBMITTED (Management, 4 Dec 2026), never from the e-mail address:
+        //   submitted while signed in to the Investor Portal (channel 'investor' + user_id) -> the investor's own Investor Portal, no new password;
+        //   submitted on the public form                                                    -> Programme Applicant Portal (set-password e-mail + login).
+        $investor = $this->investorFor($s);
         $this->approveIfNeeded($s, $actor, $note);
 
         $link = $this->claimLink($s, RegistrationPortalLink::TARGET_PROGRAMME, $actor, ['programme_key' => $key]);
         try {
-            [$enrolment, $outcome] = DB::transaction(function () use ($s, $actor, $key, $email, $link) {
+            [$enrolment, $outcome] = DB::transaction(function () use ($s, $actor, $key, $email, $link, $investor) {
                 $link = RegistrationPortalLink::whereKey($link->id)->lockForUpdate()->first();
                 if ($link->status === 'linked') {
                     return [ProgrammeEnrolment::find($link->target_id), 'linked_existing'];
@@ -116,10 +120,14 @@ class RegistrationApprovalService
                 $identity = ['email' => $email, 'full_name' => $s->applicant_name ?: $email, 'phone' => $s->applicant_phone];
                 $outcome = 'created';
                 try {
-                    $e = $this->programmes->createEnrolment($identity, $key, $s->reference, $this->flatProfile($s));
+                    $e = $investor
+                        ? $this->programmes->createInvestorEnrolment($investor, $key, $s->reference, $this->flatProfile($s))
+                        : $this->programmes->createEnrolment($identity, $key, $s->reference, $this->flatProfile($s));
                 } catch (InvalidArgumentException $ex) {
                     // Already enrolled in THIS programme (one enrolment per participant per programme): link to it instead of duplicating.
-                    $participant = ProgrammeParticipant::where('email', $email)->first();
+                    $participant = $investor
+                        ? ProgrammeParticipant::where('investor_user_id', $investor->id)->first()
+                        : ProgrammeParticipant::whereNull('investor_user_id')->where('email', $email)->first();
                     $e = $participant ? ProgrammeEnrolment::where('participant_id', $participant->id)->where('programme_key', $key)->first() : null;
                     if (!$e) throw $ex;
                     $outcome = 'linked_existing';
@@ -132,10 +140,11 @@ class RegistrationApprovalService
                 if ($e->status === 'under_review')        $e = $this->programmes->transition($e, 'approved', $actor, 'Approved by Management through Central Registration ' . $s->reference);
 
                 $link->forceFill(['status' => 'linked', 'outcome' => $outcome, 'target_id' => $e->id, 'target_reference' => $e->reference,
-                    'account_type' => 'programme_participant', 'account_id' => $e->participant_id, 'actor_id' => $actor->id, 'linked_at' => now()])->save();
+                    'account_type' => $investor ? 'investor_portal' : 'programme_participant', 'account_id' => $e->participant_id, 'actor_id' => $actor->id, 'linked_at' => now()])->save();
                 $this->programmes->audit($actor, 'enrolment.approved_from_registration', $key, 'enrolment', $e->id,
-                    ['application_reference' => $s->reference, 'outcome' => $outcome]);
-                $this->event($s, 'programme_enrolled', $actor, null, ['programme_key' => $key, 'enrolment_reference' => $e->reference, 'outcome' => $outcome]);
+                    ['application_reference' => $s->reference, 'outcome' => $outcome, 'access_channel' => $investor ? 'investor' : 'public']);
+                $this->event($s, 'programme_enrolled', $actor, null, ['programme_key' => $key, 'enrolment_reference' => $e->reference, 'outcome' => $outcome,
+                    'access_path' => $investor ? 'investor_portal' : 'programme_applicant_portal']);
 
                 return [$e, $outcome];
             });
@@ -146,10 +155,22 @@ class RegistrationApprovalService
 
         // After commit: invitation + messages (a mail failure never undoes the enrolment; it is recorded on the application history).
         $title = ProgrammeCatalog::get($key)['title'] ?? $key;
-        [$inviteState, $inviteLine] = $this->invite('programme', (int) $enrolment->participant_id, $email, $actor, $s, '/programmes/activate', '/programmes/login');
-        $delivered = $this->notifier->portalAccess($s, 'programme_enrolment', "Welcome to the {$title} — {$s->reference}",
-            "Your application {$s->reference} has been approved and you have been enrolled in the {$title}.\n\n"
-            . "Programme reference: {$enrolment->reference}\n\n{$inviteLine}\n\nThis dashboard is separate from any SSI investor account.");
+        if ($investor) {
+            // No separate credentials, no set-password e-mail: the investor opens the dashboard from their existing Investor Portal session.
+            $inviteState = 'investor_portal';
+            $portal = FrontendRedirect::target(request(), '/login');
+            $actions = $portal ? [['label' => 'Open My Programmes in the Investor Portal', 'url' => $portal . '?next=' . rawurlencode('/investor/my-programmes')]] : [];
+            $delivered = $this->notifier->portalAccess($s, 'programme_enrolment', "Welcome to the {$title} — {$s->reference}",
+                "Your application {$s->reference} has been approved and you have been enrolled in the {$title}.\n\n"
+                . "Programme reference: {$enrolment->reference}\n\n"
+                . "You applied from your SSI Investor Portal, so your programme dashboard is opened from there. You do not need another password.\n\n"
+                . "Sign in to your Investor Portal as usual, then open My Programmes and choose Open Programme Dashboard.", $actions);
+        } else {
+            [$inviteState, $inviteLine, $actions] = $this->invite('programme', (int) $enrolment->participant_id, $email, $actor, $s, '/programmes/activate', '/programmes/login', 'Log in to Your Programme Dashboard');
+            $delivered = $this->notifier->portalAccess($s, 'programme_enrolment', "Welcome to the {$title} — {$s->reference}",
+                "Your application {$s->reference} has been approved and you have been enrolled in the {$title}.\n\n"
+                . "Programme reference: {$enrolment->reference}\n\n{$inviteLine}\n\nThis programme dashboard is separate from an SSI Investor Account.", $actions);
+        }
         $this->notifier->teamAlert($s, "form-app:{$s->id}:enrolled", 'Applicant enrolled in a programme', "Application {$s->reference} was enrolled in {$title} ({$enrolment->reference}).");
 
         return ['link' => $link->fresh(), 'duplicate' => false, 'enrolment_reference' => $enrolment->reference, 'invitation' => $inviteState, 'email_delivered' => $delivered];
@@ -202,10 +223,10 @@ class RegistrationApprovalService
             throw ValidationException::withMessages(['portal' => 'Applicant Portal access could not be created: ' . $this->safeMessage($ex) . ' Nothing was created; you can try again.']);
         }
 
-        [$inviteState, $inviteLine] = $this->invite('applicant', (int) $application->account_id, $email, $actor, $s, '/applicant/activate', '/applicant/login');
+        [$inviteState, $inviteLine, $actions] = $this->invite('applicant', (int) $application->account_id, $email, $actor, $s, '/applicant/activate', '/applicant/login', 'Log in to Your Applicant Portal');
         $delivered = $this->notifier->portalAccess($s, 'applicant_portal_access', "Your SSI Applicant Portal access — {$s->reference}",
             "Your application {$s->reference} has been approved by SSI Management and you now have access to the SSI Applicant Portal.\n\n"
-            . "Applicant Portal reference: {$application->reference}\n\n{$inviteLine}\n\nThe Applicant Portal is separate from any SSI investor account.");
+            . "Applicant Portal reference: {$application->reference}\n\n{$inviteLine}\n\nThe Applicant Portal is separate from an SSI Investor Account.", $actions);
         $this->notifier->teamAlert($s, "form-app:{$s->id}:portal", 'Applicant Portal access granted', "Application {$s->reference} was given Applicant Portal access ({$application->reference}).");
 
         return ['link' => $link->fresh(), 'duplicate' => false, 'application_reference' => $application->reference, 'invitation' => $inviteState, 'email_delivered' => $delivered];
@@ -235,6 +256,7 @@ class RegistrationApprovalService
             'programme_key' => $s->category === 'programme' ? $this->programmeKeyFor($s) : null,
             'programmes' => collect(ProgrammeCatalog::all())->map(fn ($p, $k) => ['key' => $k, 'title' => $p['title']])->values()->all(),
             'can_recommend' => FormPermissions::can($viewer, 'review_applications') && !in_array($s->status, self::FINAL, true),
+            'access_path' => $s->channel === 'investor' && $s->user_id ? 'investor_portal' : ($s->category === 'recruitment' ? 'applicant_portal' : 'programme_applicant_portal'),
             'can_enrol' => $isManagement && $s->category === 'programme' && !in_array($s->status, ['rejected', 'closed'], true),
             'can_grant_portal' => $isManagement && $s->category === 'recruitment' && !in_array($s->status, ['rejected', 'closed'], true),
         ];
@@ -272,23 +294,41 @@ class RegistrationApprovalService
         }
     }
 
-    /** @return array{0:string,1:string} [state, line for the e-mail] */
-    private function invite(string $portal, int $accountId, string $email, User $actor, RegistrationFormSubmission $s, string $activatePath, string $loginPath): array
+    /**
+     * @return array{0:string,1:string,2:array} [state, text for the e-mail, buttons]. Public applicants get BOTH "Set Your Password" and a login link
+     * straight to the applicant login page (Management, 4 Dec 2026), so nobody has to search the website for where to sign in.
+     */
+    private function invite(string $portal, int $accountId, string $email, User $actor, RegistrationFormSubmission $s, string $activatePath, string $loginPath, string $loginLabel): array
     {
+        $login = FrontendRedirect::target(request(), $loginPath);
+        $loginAction = $login ? [['label' => $loginLabel, 'url' => $login]] : [];
         if ($this->invitations->hasAccepted($portal, $accountId)) {
-            $login = FrontendRedirect::target(request(), $loginPath);
-            return ['existing_account', 'Sign in with the password you already set' . ($login ? ": {$login}" : '.')];
+            return ['existing_account', 'You already have a password. Sign in with it using the link below.', $loginAction];
         }
         $r = $this->invitations->issue($portal, $accountId, $email, $actor, $s->id);
         $this->event($s, 'portal_invitation', $actor, null, ['portal' => $portal, 'created' => $r['created'], 'expires_at' => $r['invitation']->expires_at->toIso8601String()]);
         if (!$r['created']) {
-            return ['pending', 'An invitation to set your password was already sent and is still valid. Please use the link in that e-mail.'];
+            return ['pending', 'An invitation to set your password was already sent and is still valid. Please use the link in that e-mail, then sign in with the link below.', $loginAction];
         }
         $base = FrontendRedirect::target(request(), $activatePath);
         $link = $base ? $base . '#token=' . rawurlencode($r['token']) : null;
-        return ['sent', $link
-            ? "Set your password to sign in (link valid for {$this->invitations->ttlHours()} hours, one use only): {$link}"
-            : 'The SSI Registration Team will send you a link to set your password.'];
+        if (!$link) {
+            return ['sent', 'The SSI Registration Team will send you a link to set your password.', $loginAction];
+        }
+        return ['sent', "Your application has been approved. Set your password using the secure link below (valid for {$this->invitations->ttlHours()} hours, one use only). "
+            . 'Once your password is created, you can access your dashboard using the login link provided.',
+            array_merge([['label' => 'Set Your Password', 'url' => $link]], $loginAction)];
+    }
+
+    /** The investor who submitted the application from the Investor Portal (authenticated channel), or null for a public application. */
+    private function investorFor(RegistrationFormSubmission $s): ?User
+    {
+        if ($s->channel !== 'investor' || !$s->user_id) return null;
+        $u = User::find($s->user_id);
+        if (!$u || $u->role !== 'investor') {
+            throw ValidationException::withMessages(['application' => 'This application was submitted from an investor account that no longer exists. Contact the developer before approving it.']);
+        }
+        return $u;
     }
 
     private function fail(RegistrationFormSubmission $s, RegistrationPortalLink $link, User $actor, string $type, \Throwable $ex): void
